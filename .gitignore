@@ -1,0 +1,27 @@
+study_space_pro.log
+*.db.sha256
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# SQLite database files (leaves .db files untouched)
+*.sqlite
+*.sqlite3
+*.db3
