@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-STUDY SPACE PRO  ·  v3.1  —  Academic management platform for college students
+STUDY SPACE PRO  ·  v3.2  —  Academic management platform for college students
 ================================================================================
 Single-file, offline-first desktop application.
 
@@ -56,7 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 APP_NAME = "Study Space Pro"
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 DB_FILENAME = "study_space_pro.db"
 APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
            else Path(__file__).resolve().parent)
@@ -113,6 +113,33 @@ def parse_date(value: Any) -> Optional[date]:
             return datetime.strptime(s, "%Y-%m-%d").date()   # tolerant of un-padded days/months
         except ValueError:
             return None
+
+
+def parse_user_date(text: Any, today: Optional[date] = None, month_first: bool = False) -> Optional[date]:
+    """Forgiving date entry: 2026-11-26 · 26/11/2026 · 26-11-26 · 26.11.2026 · 26 Nov 2026 · Nov 26, 2026 ·
+    '26 Nov' (this year) · today · tomorrow · yesterday · +3 · -2 days.  ``month_first`` reads 11/12/2026 as 12 Nov."""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    today = today or date.today()
+    low = s.casefold()
+    words = {"today": 0, "now": 0, "tomorrow": 1, "tmrw": 1, "yesterday": -1}
+    if low in words:
+        return today + timedelta(days=words[low])
+    m = re.fullmatch(r"([+-])\s*(\d{1,4})\s*(?:d|days?)?", low)
+    if m:
+        return today + timedelta(days=int(m.group(2)) * (1 if m.group(1) == "+" else -1))
+    d = parse_date(s) if re.match(r"\d{4}-\d", s) else None
+    if d:
+        return d
+    numeric = (["%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y", "%m/%d/%y"] if month_first else ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y"])
+    for fmt in numeric + ["%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%d %b %y", "%d-%b-%Y", "%d %b", "%d %B"]:
+        try:
+            parsed = datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+        return parsed.replace(year=today.year) if "%Y" not in fmt and "%y" not in fmt else parsed
+    return None
 
 
 def fmt_date(value: Any, style: str = "%d %b %Y", blank: str = "—") -> str:
@@ -1515,6 +1542,14 @@ QHeaderView::section { background-color: $t_header_bg; color: $t_header_fg; bord
 QGroupBox { background-color: $panel; border: 1px solid $border; border-radius: ${radius}px; margin-top: 16px; padding: 16px 12px 12px 12px; font-weight: 700; }
 QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; background-color: $panel; }
 QCheckBox, QRadioButton { background: transparent; spacing: 8px; }
+QCheckBox::indicator, QRadioButton::indicator, QListView::indicator, QTreeView::indicator { width: 16px; height: 16px; border: 1px solid $muted; background: $input; }
+QCheckBox::indicator, QListView::indicator, QTreeView::indicator { border-radius: 4px; }
+QRadioButton::indicator { border-radius: 9px; }
+QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: $accent; }
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QListView::indicator:checked, QTreeView::indicator:checked { background-color: $accent; border: 1px solid $accent; }
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { background-color: $panel_alt; border-color: $border; }
+QLabel#FieldLabel { color: $muted; font-size: ${fs_small}pt; font-weight: 600; padding-top: 6px; }
+QLineEdit[invalid="true"], QComboBox[invalid="true"], QPlainTextEdit[invalid="true"] { border: 1px solid $danger; }
 QProgressBar { background-color: $panel_alt; border: 1px solid $border; border-radius: ${radius_s}px; min-height: 14px; text-align: center; font-size: ${fs_small}pt; color: $text; }
 QProgressBar::chunk { background-color: $accent; border-radius: ${radius_s}px; }
 QTabWidget::pane { background-color: transparent; border: none; border-top: 1px solid $border; top: -1px; }
@@ -2303,7 +2338,7 @@ class Repository:
     @staticmethod
     def _date_ok(label: str, value: str) -> str:
         if value and parse_date(value) is None:
-            raise ValidationError(f"{label}: enter a valid date (YYYY-MM-DD).")
+            raise ValidationError(f"{label}: enter a valid date, for example 26/11/2026 or 2026-11-26.")
         return value[:10] if value else ""
 
     def clean(self, ent: Entity, values: dict) -> dict:
@@ -4639,7 +4674,7 @@ try:
     A_R = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 except ImportError:      # logic-only mode (tests, CLI): placeholders so this module still imports
     HAS_QT = False
-    QAbstractTableModel = QWidget = QDialog = QMainWindow = QFrame = QThread = QTableView = QPushButton = QObject = object  # type: ignore[assignment,misc]
+    QAbstractTableModel = QWidget = QDialog = QMainWindow = QFrame = QThread = QTableView = QPushButton = QObject = QComboBox = object  # type: ignore[assignment,misc]
 
     def Signal(*_a: Any, **_k: Any) -> None:  # type: ignore[misc]
         return None
@@ -4738,6 +4773,48 @@ def scroll_page(inner: "QWidget") -> "QScrollArea":
     sa.setFrameShape(QFrame.Shape.NoFrame)
     sa.setWidget(inner)
     return sa
+
+
+def fit_dialog(dlg: "QDialog", width: int, height: int, min_w: int = 380, min_h: int = 300) -> None:
+    """Size a dialog sensibly: never bigger than the screen, always resizable (with a grip)."""
+    try:
+        avail = QGuiApplication.primaryScreen().availableGeometry()
+        width, height = min(width, int(avail.width() * 0.92)), min(height, int(avail.height() * 0.92))
+    except Exception:
+        pass
+    dlg.setMinimumSize(min(min_w, width), min(min_h, height))
+    dlg.resize(width, height)
+    dlg.setSizeGripEnabled(True)
+
+
+def dialog_layouts(dlg: "QDialog") -> tuple["QVBoxLayout", "QVBoxLayout"]:
+    """(outer, inner): put content in ``inner`` (it scrolls vertically, never sideways); banner and buttons in ``outer``."""
+    outer = QVBoxLayout(dlg)
+    body = QWidget()
+    inner = QVBoxLayout(body)
+    inner.setContentsMargins(0, 0, 8, 0)
+    sa = scroll_page(body)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    outer.addWidget(sa, 1)
+    return outer, inner
+
+
+class Combo(QComboBox):
+    """Drop-down that never forces its dialog wider than the screen: long entries are shortened in the box
+    (hover shows the full text) and listed in full when opened."""
+
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(14)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.currentTextChanged.connect(self.setToolTip)
+
+    def showPopup(self) -> None:
+        fm = self.fontMetrics()
+        widest = max([fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())] + [0])
+        self.view().setMinimumWidth(min(max(self.width(), widest + 48), 760))
+        super().showPopup()
 
 
 def confirm(parent: Any, title: str, text: str, danger: bool = False) -> bool:
@@ -5006,27 +5083,103 @@ class RecordTableModel(QAbstractTableModel):
 
 
 # ---- dialogs: record form ------------------------------------------------------------------------------------
-class OptionalDate(QWidget):
-    """A date that can be blank (fixes the old 'Not set' = 1 Jan 2000 ambiguity)."""
+class CalendarPickDialog(QDialog):
+    """Month calendar: double-click or Enter selects a date."""
 
-    def __init__(self, value: str = "", parent: Any = None) -> None:
+    def __init__(self, current: Optional[date], parent: Any = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Pick a date")
+        self.chosen: Optional[date] = None
+        lay = QVBoxLayout(self)
+        self.cal = QCalendarWidget()
+        self.cal.setGridVisible(True)
+        d = current or date.today()
+        self.cal.setSelectedDate(QDate(d.year, d.month, d.day))
+        self.cal.activated.connect(lambda _d: self._ok())
+        lay.addWidget(self.cal)
+        row = QHBoxLayout()
+        row.addWidget(make_button("Today", lambda: self.cal.setSelectedDate(QDate.currentDate())))
+        row.addStretch(1)
+        row.addWidget(make_button("Cancel", self.reject))
+        row.addWidget(make_button("Select", self._ok, "Primary"))
+        lay.addLayout(row)
+
+    def _ok(self) -> None:
+        q = self.cal.selectedDate()
+        self.chosen = date(q.year(), q.month(), q.day())
+        self.accept()
+
+
+class DateField(QWidget):
+    """A date that is always editable: type it (26/11/2026, 26 Nov 2026, today, tomorrow, +3), press Pick for a
+    calendar, Today, or clear the box. Blank means 'no date'."""
+
+    changed = Signal()
+    STYLE, MONTH_FIRST = "%d %b %Y", False
+
+    @classmethod
+    def configure(cls, style: str) -> None:
+        cls.STYLE = style if "%" in str(style) else "%d %b %Y"
+        cls.MONTH_FIRST = cls.STYLE.startswith("%m")
+
+    def __init__(self, value: str = "", compact: bool = False, parent: Any = None) -> None:
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.check = QCheckBox("Set")
-        self.edit = QDateEdit()
-        self.edit.setCalendarPopup(True)
-        self.edit.setDisplayFormat("dd MMM yyyy")
-        d = parse_date(value)
-        self.check.setChecked(bool(d))
-        self.edit.setDate(QDate(d.year, d.month, d.day) if d else QDate.currentDate())
-        self.edit.setEnabled(bool(d))
-        self.check.toggled.connect(self.edit.setEnabled)
-        lay.addWidget(self.check)
+        lay.setSpacing(4)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("mm/dd/yyyy" if self.MONTH_FIRST else "dd/mm/yyyy")
+        self.edit.setToolTip("Type a date (26/11/2026, 26 Nov 2026, today, tomorrow, +3) or press Pick. Leave empty for no date.")
+        self.edit.setClearButtonEnabled(True)
+        if compact:
+            self.edit.setMaximumWidth(130)
         lay.addWidget(self.edit, 1)
+        lay.addWidget(make_button("Pick", self.pick, tip="Choose from a calendar"))
+        if not compact:
+            lay.addWidget(make_button("Today", self.today, tip="Use today's date"))
+        self.edit.editingFinished.connect(self._finish)
+        self.edit.textChanged.connect(lambda t: self.changed.emit() if not t else None)
+        self.set_value(value)
 
     def value(self) -> str:
-        return self.edit.date().toString("yyyy-MM-dd") if self.check.isChecked() else ""
+        """ISO date, '' for none. Unreadable text is returned as typed so the form can report it."""
+        text = self.edit.text().strip()
+        if not text:
+            return ""
+        d = parse_user_date(text, date.today(), self.MONTH_FIRST)
+        return d.isoformat() if d else text
+
+    def _flag(self, bad: bool) -> None:
+        self.edit.setProperty("invalid", bad)
+        self.edit.style().unpolish(self.edit)
+        self.edit.style().polish(self.edit)
+
+    def set_value(self, iso: Any) -> None:
+        d = parse_date(iso)
+        self.edit.setText(fmt_date(iso, self.STYLE, blank="") if d else str(iso or ""))
+        self._flag(False)
+
+    def _finish(self) -> None:
+        text = self.edit.text().strip()
+        d = parse_user_date(text, date.today(), self.MONTH_FIRST) if text else None
+        if d:
+            self.edit.setText(fmt_date(d.isoformat(), self.STYLE, blank=""))
+        self._flag(bool(text) and d is None)
+        self.changed.emit()
+
+    def pick(self) -> None:
+        dlg = CalendarPickDialog(parse_user_date(self.edit.text(), date.today(), self.MONTH_FIRST), self)
+        if dlg.exec() and dlg.chosen:
+            self.set_value(dlg.chosen.isoformat())
+            self.changed.emit()
+
+    def today(self) -> None:
+        self.set_value(date.today().isoformat())
+        self.changed.emit()
+
+    def clear(self) -> None:
+        self.set_value("")
+        self.changed.emit()
 
 
 class ColorButton(QPushButton):
@@ -5063,25 +5216,41 @@ class RecordDialog(QDialog):
         self.saved_id: Optional[int] = record["id"] if record else None
         self.widgets: dict[str, Any] = {}
         self.setWindowTitle(("Edit " if record else "Add ") + self.ent.singular.lower())
-        self.setMinimumSize(520, 420)
-        self.resize(600, min(780, 150 + 46 * len(self.ent.fields)))
+        fit_dialog(self, 720, min(860, 240 + 66 * len(self.ent.fields)), 420, 360)
         outer = QVBoxLayout(self)
         outer.addWidget(make_label(self.windowTitle().capitalize(), "DialogTitle"))
         self.banner = make_label("", "BannerDanger", True)
         self.banner.hide()
         outer.addWidget(self.banner)
         body = QWidget()
-        form = QFormLayout(body)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        for f in self.ent.fields:
-            w = self._make(f)
-            self.widgets[f.key] = w
-            form.addRow(f.label + (" *" if f.required else ""), w)
+        vb = QVBoxLayout(body)
+        vb.setContentsMargins(0, 0, 8, 0)
+        vb.setSpacing(6)
+        for title, fields, cols in self._sections():
+            if title:
+                vb.addSpacing(6)
+                vb.addWidget(make_label(title, "SectionTitle"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(2)
+            for i, f in enumerate(fields):
+                w = self._make(f)
+                self.widgets[f.key] = w
+                r, col = divmod(i, cols)
+                grid.addWidget(make_label(f.label + (" *" if f.required else ""), "FieldLabel"), r * 2, col)
+                grid.addWidget(w, r * 2 + 1, col)
+            for col in range(cols):
+                grid.setColumnStretch(col, 1)
+            vb.addLayout(grid)
+        vb.addStretch(1)
         for f in self.ent.fields:  # dependent drop-downs follow their parent
             if f.kind == "fk" and f.parent in self.widgets:
                 self.widgets[f.parent].currentIndexChanged.connect(lambda _i, ff=f: self._reload_fk(ff))
-        outer.addWidget(scroll_page(body), 1)
+        sa = scroll_page(body)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(sa, 1)
+        outer.addWidget(make_label("* required      Ctrl+S saves", "Muted"))
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(lambda: self._save(False))
         box = QDialogButtonBox()
         self.btn_save = box.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
         self.btn_save.setObjectName("Primary")
@@ -5092,6 +5261,27 @@ class RecordDialog(QDialog):
             self.btn_again.clicked.connect(lambda _c=False: self._save(True))
         box.rejected.connect(self.reject)
         outer.addWidget(box)
+
+    def _sections(self) -> list[tuple[str, list, int]]:
+        """Group fields for readability: main details, dates (2 columns), numbers (2 columns), long notes."""
+        fs = self.ent.fields
+        parts = [("", [f for f in fs if f.kind not in ("date", "int", "float", "long")], 1), ("Dates", [f for f in fs if f.kind == "date"], 2),
+                 ("Numbers", [f for f in fs if f.kind in ("int", "float")], 2), ("Notes & details", [f for f in fs if f.kind == "long"], 1)]
+        return [p for p in parts if p[1]]
+
+    def _flag_invalid(self, message: str) -> None:
+        """Mark (and focus) the field the validation message is about."""
+        low, first = message.casefold(), True
+        for f in self.ent.fields:
+            w = self.widgets[f.key]
+            target = getattr(w, "edit", w)
+            hit = f.label.casefold().split(" (")[0] in low[:90]
+            target.setProperty("invalid", bool(hit))
+            target.style().unpolish(target)
+            target.style().polish(target)
+            if hit and first:
+                target.setFocus()
+                first = False
 
     def _initial(self, f: Field) -> Any:
         if self.record is not None and f.key in self.record:
@@ -5109,7 +5299,7 @@ class RecordDialog(QDialog):
             w.setMinimumHeight(200 if f.key == "body" else 80)
             return w
         if f.kind == "date":
-            return OptionalDate(str(v or ""))
+            return DateField(str(v or ""))
         if f.kind == "bool":
             w = QCheckBox()
             w.setChecked(bool(v))
@@ -5117,7 +5307,7 @@ class RecordDialog(QDialog):
         if f.kind == "color":
             return ColorButton(str(v or "#356AE6"))
         if f.kind == "choice":
-            w = QComboBox()
+            w = Combo()
             items = list(f.choices)
             if v not in (None, "") and str(v) not in items:
                 items.append(str(v))          # keep legacy values selectable
@@ -5125,7 +5315,7 @@ class RecordDialog(QDialog):
             w.setCurrentText(str(v) if v not in (None, "") else (items[0] if items else ""))
             return w
         if f.kind == "fk":
-            w = QComboBox()
+            w = Combo()
             w.setProperty("want", v)
             self._fill_fk(w, f, v)
             return w
@@ -5197,6 +5387,7 @@ class RecordDialog(QDialog):
         except ValidationError as exc:
             self.banner.setText(str(exc))
             self.banner.show()
+            self._flag_invalid(str(exc))
             return
         except Exception as exc:
             LOG.exception("Save failed")
@@ -5204,6 +5395,7 @@ class RecordDialog(QDialog):
             self.banner.show()
             return
         self.banner.hide()
+        self._flag_invalid("")
         if again:
             self.ctx.toast(f"{self.ent.singular} saved.")
             for key in ("title", "assignment_no", "topic", "notes", "description"):
@@ -5257,18 +5449,17 @@ class EntityPage(QWidget):
         for key in ent.filters:
             col = next((c for c in ent.columns if c.key == key), None)
             if col:
-                box = QComboBox()
+                box = Combo()
                 box.setMinimumContentsLength(10)
                 box.currentIndexChanged.connect(lambda _i: self._timer.start(10))
                 self.filter_boxes[key] = box
                 row.addWidget(box, 1)
         if ent.date_key:
-            self.date_from, self.date_to = OptionalDate(), OptionalDate()
+            self.date_from, self.date_to = DateField(compact=True), DateField(compact=True)
             for w, lab in ((self.date_from, "From"), (self.date_to, "To")):
                 row.addWidget(make_label(lab, "Muted"))
                 row.addWidget(w)
-                w.check.toggled.connect(lambda _c: self._timer.start(10))
-                w.edit.dateChanged.connect(lambda _d: self._timer.start(10))
+                w.changed.connect(lambda: self._timer.start(10))
         root.addWidget(bar)
         tools = QHBoxLayout()
         self.btn_add = make_button(f"＋ Add {ent.singular.lower()}", self.add, "Primary", "Ctrl+N")
@@ -5761,7 +5952,7 @@ class AttachmentsDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.table, self.rid = ctx, table, rid
         self.setWindowTitle("Attached files")
-        self.resize(560, 360)
+        fit_dialog(self, 560, 380)
         lay = QVBoxLayout(self)
         lay.addWidget(make_label(f"Files linked to this {ENTITIES[table].singular.lower()}", "DialogTitle"))
         self.list = QListWidget()
@@ -5814,7 +6005,7 @@ class CustomFieldsDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.table, self.rid = ctx, table, rid
         self.setWindowTitle("Custom fields")
-        self.resize(460, 340)
+        fit_dialog(self, 480, 360)
         lay = QVBoxLayout(self)
         self.list = QListWidget()
         lay.addWidget(self.list, 1)
@@ -5912,7 +6103,7 @@ class SearchDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("Search everything")
-        self.resize(640, 480)
+        fit_dialog(self, 660, 500)
         lay = QVBoxLayout(self)
         self.box = QLineEdit()
         self.box.setPlaceholderText("Type 2+ letters — subjects, assignments, exams, notes, tasks, projects, files, classes…")
@@ -5955,7 +6146,7 @@ class BackupsDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("Manage backups")
-        self.resize(680, 440)
+        fit_dialog(self, 720, 460, 480, 320)
         lay = QVBoxLayout(self)
         lay.addWidget(make_label("Backups", "DialogTitle"))
         lay.addWidget(make_label("Automatic = once a day · Safety = taken before upgrades, restores, imports and bulk deletes · Manual = made by you.", "Muted", True))
@@ -6273,14 +6464,15 @@ class StructureWizard(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("Academic structure setup")
-        self.resize(560, 560)
-        lay = QVBoxLayout(self)
+        fit_dialog(self, 580, 620)
+        outer, lay = dialog_layouts(self)
         lay.addWidget(make_label("Set up a programme", "DialogTitle"))
         lay.addWidget(make_label("Creates the programme, its academic years and semesters. You can rename or add more at any time.", "Muted", True))
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.name = QLineEdit()
         self.name.setPlaceholderText("e.g. B.Tech CSE (AI & ML)")
-        self.level = QComboBox()
+        self.level = Combo()
         self.level.addItems(DEGREE_LEVELS)
         self.level.setCurrentText("Undergraduate")
         self.branch, self.spec, self.college, self.univ = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
@@ -6291,7 +6483,7 @@ class StructureWizard(QDialog):
         self.per = QSpinBox()
         self.per.setRange(1, 4)
         self.per.setValue(2)
-        self.term = QComboBox()
+        self.term = Combo()
         self.term.setEditable(True)
         self.term.addItems(["Semester", "Trimester", "Term", "Quarter"])
         self.names = QPlainTextEdit()
@@ -6304,12 +6496,12 @@ class StructureWizard(QDialog):
         lay.addLayout(form)
         self.banner = make_label("", "BannerDanger", True)
         self.banner.hide()
-        lay.addWidget(self.banner)
+        outer.addWidget(self.banner)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(make_button("Cancel", self.reject))
         row.addWidget(make_button("Create structure", self.create, "Primary"))
-        lay.addLayout(row)
+        outer.addLayout(row)
 
     def create(self) -> None:
         try:
@@ -6329,10 +6521,11 @@ class ProfileDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("Student profile")
-        self.resize(520, 560)
-        lay = QVBoxLayout(self)
+        fit_dialog(self, 560, 620)
+        outer, lay = dialog_layouts(self)
         lay.addWidget(make_label("Student profile", "DialogTitle"))
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         p = ctx.repo.profile()
         labels = {"student_name": "Student name", "college_name": "College", "university_name": "University", "course": "Course / programme", "branch": "Branch",
                   "admission_year": "Admission year", "expected_graduation_year": "Expected graduation year", "roll_no": "University roll number",
@@ -6356,12 +6549,12 @@ class ProfileDialog(QDialog):
         lay.addLayout(form)
         self.banner = make_label("", "BannerDanger", True)
         self.banner.hide()
-        lay.addWidget(self.banner)
+        outer.addWidget(self.banner)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(make_button("Cancel", self.reject))
         row.addWidget(make_button("Save", self.save, "Primary"))
-        lay.addLayout(row)
+        outer.addLayout(row)
 
     def save(self) -> None:
         vals = {k: e.text() for k, e in self.edits.items()}
@@ -6628,11 +6821,11 @@ class GradingDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.cfg = ctx, ctx.settings.grading()
         self.setWindowTitle("Grading & credit rules")
-        self.resize(680, 720)
-        lay = QVBoxLayout(self)
+        fit_dialog(self, 720, 780, 480, 360)
+        outer, lay = dialog_layouts(self)
         lay.addWidget(make_label("Grading & credit rules", "DialogTitle"))
         top = QHBoxLayout()
-        self.preset = QComboBox()
+        self.preset = Combo()
         self.preset.addItems(list(GRADE_PRESETS))
         top.addWidget(make_label("Start from preset:"))
         top.addWidget(self.preset)
@@ -6649,18 +6842,19 @@ class GradingDialog(QDialog):
         row.addStretch(1)
         lay.addLayout(row)
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.max_pts = QLineEdit()
-        self.sgpa = QComboBox()
+        self.sgpa = Combo()
         self.sgpa.addItems(list(SGPA_METHODS.values()))
         self.factor = QLineEdit()
-        self.cgpa = QComboBox()
+        self.cgpa = Combo()
         self.cgpa.addItems(list(CGPA_METHODS.values()))
         self.pass_pct = QLineEdit()
         self.comp = {k: QLineEdit() for k in ("internal", "external", "practical")}
-        self.total = QComboBox()
+        self.total = Combo()
         self.total.addItems(["Sum of marks (internal + external + practical)", "Weighted component percentages"])
         self.weights = {k: QLineEdit() for k in ("internal", "external", "practical")}
-        self.retake = QComboBox()
+        self.retake = Combo()
         self.retake.addItems(["Most recent attempt counts", "Best attempt counts"])
         self.failed = QCheckBox("Include failed subjects in SGPA (at their grade points)")
         for lab, w in (("Maximum grade points", self.max_pts), ("SGPA method", self.sgpa), ("Percentage ÷ factor (if used)", self.factor), ("CGPA method", self.cgpa),
@@ -6678,13 +6872,13 @@ class GradingDialog(QDialog):
         lay.addWidget(self.preview)
         self.banner = make_label("", "BannerDanger", True)
         self.banner.hide()
-        lay.addWidget(self.banner)
+        outer.addWidget(self.banner)
         btn = QHBoxLayout()
         btn.addStretch(1)
         btn.addWidget(make_button("Preview method", self.show_preview))
         btn.addWidget(make_button("Cancel", self.reject))
         btn.addWidget(make_button("Save", self.save, "Primary"))
-        lay.addLayout(btn)
+        outer.addLayout(btn)
         self.load(self.cfg)
 
     def _add_row(self, g: Any, m: Any, p: Any, d: Any) -> None:
@@ -6859,13 +7053,13 @@ class QuickAttendanceDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.setWindowTitle("Quick attendance")
-        self.resize(480, 460)
+        fit_dialog(self, 520, 520)
         lay = QVBoxLayout(self)
         lay.addWidget(make_label("Mark today's classes", "DialogTitle"))
-        self.date = OptionalDate(ctx.repo.today().isoformat())
+        self.date = DateField(ctx.repo.today().isoformat())
         form = QFormLayout()
         form.addRow("Date", self.date)
-        self.kind = QComboBox()
+        self.kind = Combo()
         self.kind.addItems(["Lecture", "Lab", "Tutorial", "Seminar", "Other"])
         form.addRow("Class type", self.kind)
         lay.addLayout(form)
@@ -6874,7 +7068,7 @@ class QuickAttendanceDialog(QDialog):
         bl = QFormLayout(body)
         sched = {x["subject_id"]: x for x in ctx.analytics.todays_classes(ctx.scope())}     # today's timetable first
         for s in sorted(ctx.repo.rows("subjects", ctx.scope()), key=lambda r: (r["id"] not in sched, sched[r["id"]]["start"] if r["id"] in sched else "", r["name"].casefold())):
-            cb = QComboBox()
+            cb = Combo()
             cb.addItems(["No class", "Present", "Absent"])
             x = sched.get(s["id"])
             bl.addRow(s["name"] + (f"   ({x['start']}–{x['end']}{' · already marked' if x['marked'] else ''})" if x else ""), cb)
@@ -6960,7 +7154,7 @@ class MilestonesDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.pid = ctx, project_id
         self.setWindowTitle("Project milestones")
-        self.resize(520, 380)
+        fit_dialog(self, 560, 400)
         lay = QVBoxLayout(self)
         self.list = QListWidget()
         lay.addWidget(self.list, 1)
@@ -7067,9 +7261,7 @@ class PlannerView(QWidget):
         self.label.setText("All dates" if lo is None else f"{fmt_date(lo.isoformat(), '%d %b')} – {fmt_date(hi.isoformat(), '%d %b %Y')}")
         self.table.refresh()
         for w, d in ((self.table.date_from, lo), (self.table.date_to, hi)):
-            w.check.setChecked(d is not None)
-            if d:
-                w.edit.setDate(QDate(d.year, d.month, d.day))
+            w.set_value(d.isoformat() if d else "")
         self.table._apply()
 
 
@@ -7139,7 +7331,7 @@ class FocusPage(Page):
         lay.setContentsMargins(22, 18, 22, 14)
         lay.addWidget(page_header("Focus room", "Pomodoro timer. Finished sessions are logged to the selected subject automatically."))
         card, cl = make_card()
-        self.subject = QComboBox()
+        self.subject = Combo()
         cl.addWidget(make_label("Subject", "Muted"))
         cl.addWidget(self.subject)
         self.topic = QLineEdit()
@@ -7267,10 +7459,10 @@ class AnalyticsPage(Page):
         lay.setContentsMargins(22, 18, 22, 22)
         lay.addWidget(page_header("Analytics", "Every figure is calculated from your stored records. Charts say so when there is not enough data."))
         bar, bl = make_card(QHBoxLayout)
-        self.sem = QComboBox()
+        self.sem = Combo()
         bl.addWidget(make_label("Semester"))
         bl.addWidget(self.sem)
-        self.d_from, self.d_to = OptionalDate(), OptionalDate()
+        self.d_from, self.d_to = DateField(compact=True), DateField(compact=True)
         for lab, w in (("From", self.d_from), ("To", self.d_to)):
             bl.addWidget(make_label(lab))
             bl.addWidget(w)
@@ -7361,7 +7553,7 @@ class ColumnsDialog(QDialog):
         super().__init__(parent)
         self.cfg = cfg
         self.setWindowTitle("Report columns")
-        self.resize(520, 560)
+        fit_dialog(self, 600, 620)
         lay = QVBoxLayout(self)
         lay.addWidget(make_label("Columns & widths", "DialogTitle"))
         lay.addWidget(make_label("Untick a column to hide it. Edit “Width” to change its share of the table (blank = automatic).", "Muted", True))
@@ -7416,15 +7608,15 @@ class ReportsPage(Page):
         lay = QVBoxLayout(body)
         lay.setContentsMargins(22, 18, 22, 22)
         lay.addWidget(page_header("PDF reports", "Build professional academic reports. Choose a type, scope, sections and design, check the preview, then generate."))
-        self.kind = QComboBox()
+        self.kind = Combo()
         for k, (label, _) in REPORT_KINDS.items():
             self.kind.addItem(label, k)
         self.kind.currentIndexChanged.connect(self._kind_changed)
         self.title, self.subtitle, self.header, self.footer = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
         self.title.setPlaceholderText("Default: the report type")
-        self.paper = QComboBox()
+        self.paper = Combo()
         self.paper.addItems(PAPER_SIZES)
-        self.orient = QComboBox()
+        self.orient = Combo()
         self.orient.addItems(["Portrait", "Landscape"])
         self.margins = [QDoubleSpinBox() for _ in range(4)]
         for m in self.margins:
@@ -7436,14 +7628,14 @@ class ReportsPage(Page):
         for k in ("page_numbers", "show_date", "executive_summary", "student_info", "branding", "include_charts"):
             self.checks[k].setChecked(True)
         self.logo = QLineEdit()
-        self.palette = QComboBox()
+        self.palette = Combo()
         self.palette.addItems(list(PALETTES))
         self.accent = ColorButton("#2457A7")
         self.font = QSpinBox()
         self.font.setRange(70, 160)
         self.font.setValue(100)
         self.font.setSuffix(" %")
-        self.density = QComboBox()
+        self.density = Combo()
         self.density.addItems(list(DENSITY))
         self.density.setCurrentText("Comfortable")
         self.spacing = QDoubleSpinBox()
@@ -7452,8 +7644,8 @@ class ReportsPage(Page):
         self.spacing.setValue(1.0)
         self.sections = QListWidget()
         self.sections.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.scope_sem, self.scope_year, self.scope_sub = QComboBox(), QComboBox(), QComboBox()
-        self.d_from, self.d_to = OptionalDate(), OptionalDate()
+        self.scope_sem, self.scope_year, self.scope_sub = Combo(), Combo(), Combo()
+        self.d_from, self.d_to = DateField(), DateField()
         self.limit = QSpinBox()
         self.limit.setRange(1, 20000)
         self.limit.setValue(500)
@@ -7541,9 +7733,7 @@ class ReportsPage(Page):
         """Quick date range ending today (0 clears it)."""
         today = self.ctx.repo.today()
         for w, d in ((self.d_from, today - timedelta(days=days - 1) if days else None), (self.d_to, today if days else None)):
-            w.check.setChecked(d is not None)
-            if d:
-                w.edit.setDate(QDate(d.year, d.month, d.day))
+            w.set_value(d.isoformat() if d else "")
 
     def _pick_logo(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Logo", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif)")
@@ -7589,10 +7779,7 @@ class ReportsPage(Page):
         for combo, val in ((self.scope_sem, cfg.scope_semester_id), (self.scope_year, cfg.scope_year_id), (self.scope_sub, cfg.scope_subject_id)):
             combo.setCurrentIndex(max(0, combo.findData(val)))
         for w, v in ((self.d_from, cfg.date_from), (self.d_to, cfg.date_to)):
-            d = parse_date(v)
-            w.check.setChecked(bool(d))
-            if d:
-                w.edit.setDate(QDate(d.year, d.month, d.day))
+            w.set_value(v or "")
         self.limit.setValue(cfg.record_limit)
         self.notes.setPlainText(cfg.notes)
 
@@ -7755,7 +7942,7 @@ class SettingsPage(Page):
         return s
 
     def _combo(self, items: Sequence[tuple[str, str]], key: str, current: str, after: Optional[Callable] = None) -> "QComboBox":
-        cb = QComboBox()
+        cb = Combo()
         for label, value in items:
             cb.addItem(label, value)
         cb.setCurrentIndex(max(0, cb.findData(current)))
@@ -7798,11 +7985,11 @@ class SettingsPage(Page):
             self._group("Academic rules", [("", make_button("Grading, credits & SGPA/CGPA rules…", self.grading, "Primary"))]),
             self._group("Help & about", [("", make_label(f"{APP_NAME} {APP_VERSION}\nOffline · your data stays on this computer.", "Muted", True)), ("", make_button("Shortcuts & tips (F1)", lambda: HelpDialog(self).exec()))])])
         # appearance
-        theme = QComboBox()
+        theme = Combo()
         theme.addItems(["Light", "Dark", "System", "High contrast"])
         theme.setCurrentText({"light": "Light", "dark": "Dark", "system": "System", "high contrast": "High contrast", "contrast": "High contrast"}.get(s.get("theme").lower(), "Light"))
         theme.currentTextChanged.connect(lambda v: self._set(theme=v))
-        accent = QComboBox()
+        accent = Combo()
         accent.addItems(list(ACCENTS))
         accent.setCurrentText(s.get("accent") if s.get("accent") in ACCENTS else "Blue")
         accent.currentTextChanged.connect(lambda v: self._set(accent=v, accent_custom=""))
@@ -7812,11 +7999,11 @@ class SettingsPage(Page):
         font.setRange(8, 18)
         font.setValue(s.get_int("font_size", 10))
         font.valueChanged.connect(lambda v: self._set(font_size=v))
-        dens = QComboBox()
+        dens = Combo()
         dens.addItems(list(DENSITY))
         dens.setCurrentText(s.get("density") if s.get("density") in DENSITY else "Comfortable")
         dens.currentTextChanged.connect(lambda v: self._set(density=v))
-        corners = QComboBox()
+        corners = Combo()
         corners.addItems(["Sharp", "Rounded", "Soft"])
         corners.setCurrentText(s.get("corners") if s.get("corners") in ("Sharp", "Rounded", "Soft") else "Rounded")
         corners.currentTextChanged.connect(lambda v: self._set(corners=v))
@@ -7977,14 +8164,15 @@ TIPS
   • “Viewing” (top bar) switches every page between semesters — choose All semesters for history.
   • Enter your weekly timetable under Attendance ▸ Weekly timetable to see today's classes on the dashboard.
   • Settings ▸ Grading rules sets your university's grade scale, credits and SGPA/CGPA method.
-  • Exams & results ▸ Goal planner shows the marks or grades you need for a target."""
+  • Exams & results ▸ Goal planner shows the marks or grades you need for a target.
+  • Dates: type 26/11/2026, 26 Nov 2026, today, tomorrow or +3 — or press Pick. Empty means no date."""
 
 
 class HelpDialog(QDialog):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Shortcuts & tips")
-        self.resize(640, 560)
+        fit_dialog(self, 660, 580)
         lay = QVBoxLayout(self)
         box = QPlainTextEdit(HELP_TEXT)
         box.setReadOnly(True)
@@ -8192,7 +8380,7 @@ class MainWindow(QMainWindow):
         find.clicked.connect(lambda _c=False: self.open_search())
         row.addWidget(find)
         row.addWidget(make_label("Viewing:", "Muted"))
-        self.scope = QComboBox()
+        self.scope = Combo()
         self.scope.setMinimumWidth(210)
         self.scope.setToolTip("Every page shows records for this semester. Choose “All semesters” for the full history.")
         self.scope.activated.connect(lambda _i: self._scope_changed())
@@ -8289,6 +8477,7 @@ class MainWindow(QMainWindow):
     def _do_refresh(self) -> None:
         structural = bool(self._pending & {"semesters", "programmes", "academic_years", "*"})
         self._pending.clear()
+        DateField.configure(self.core.settings.get("date_style"))
         for k, p in self.pages.items():
             p.mark_dirty()
         if structural:
@@ -8344,6 +8533,7 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self) -> None:
         self.theme = Theme.from_settings(self.core.settings, system_is_dark())
+        DateField.configure(self.core.settings.get("date_style"))
         app = QApplication.instance()
         app.setStyleSheet(self.theme.qss())
         app.setPalette(build_palette(self.theme))
@@ -9209,6 +9399,15 @@ class StudySpaceTests(unittest.TestCase):
             self.ok("layout failures fall back to charts-off, then safe mode, and still produce a PDF", calls["n"] == 3 and len(r["warnings"]) >= 2 and r["pages"] >= 1, r["warnings"])
         core.close()
 
+    def test_16_date_entry(self) -> None:
+        today = date(2026, 11, 17)
+        P = lambda s, month_first=False: parse_user_date(s, today, month_first)
+        self.ok("ISO and common numeric formats", [P(s) for s in ("2026-11-26", "26/11/2026", "26-11-26", "26.11.2026", "26/11/26")] == [date(2026, 11, 26)] * 5)
+        self.ok("day-first by default, month-first when chosen", P("03/04/2026") == date(2026, 4, 3) and P("03/04/2026", True) == date(2026, 3, 4) and P("11/26/2026", True) == date(2026, 11, 26))
+        self.ok("month names (and '26 Nov' = this year)", [P(s) for s in ("26 Nov 2026", "26 November 2026", "Nov 26, 2026", "26-Nov-2026", "26 Nov")] == [date(2026, 11, 26)] * 5)
+        self.ok("words and day offsets", (P("today"), P("Tomorrow"), P("yesterday"), P("+3"), P("-2 days"), P("+10d")) == (today, date(2026, 11, 18), date(2026, 11, 16), date(2026, 11, 20), date(2026, 11, 15), date(2026, 11, 27)))
+        self.ok("invalid or empty entry gives None (never a wrong date)", [P(s) for s in ("31/02/2026", "foo", "", None, "2026-13-45", "13/13/2026")] == [None] * 6)
+
     # ---- 7 GUI (needs PySide6) -----------------------------------------------------------------------------------------
     def test_10_gui_smoke(self) -> None:
         if not HAS_QT:
@@ -9250,6 +9449,21 @@ class StudySpaceTests(unittest.TestCase):
         dlg = RecordDialog(win.ctx, "assignments", None, {}, win)
         dlg._save(False)
         self.ok("invalid form keeps the dialog open with a message", dlg.banner.text() != "")
+        dlg = RecordDialog(win.ctx, "assignments", None, {}, win)
+        dlg.widgets["subject_id"].setCurrentIndex(dlg.widgets["subject_id"].findData(sub))
+        dlg.widgets["title"].setText("Dates")
+        dlg.widgets["due_date"].edit.setText("30/11/2026")
+        dlg.widgets["given_date"].set_value("2026-11-01")
+        dlg._save(False)
+        rec = R.get("assignments", dlg.saved_id) if dlg.saved_id else {}
+        self.ok("dates can be typed or set, and are stored as ISO", (rec.get("due_date"), rec.get("given_date")) == ("2026-11-30", "2026-11-01"), rec)
+        dlg = RecordDialog(win.ctx, "assignments", None, {}, win)
+        dlg.widgets["subject_id"].setCurrentIndex(dlg.widgets["subject_id"].findData(sub))
+        dlg.widgets["title"].setText("Bad date")
+        dlg.widgets["due_date"].edit.setText("31/02/2026")
+        dlg._save(False)
+        self.ok("an unreadable date keeps the form open and says so", dlg.saved_id is None and "date" in dlg.banner.text().casefold())
+        self.ok("date fields are never disabled", all(w.edit.isEnabled() for w in RecordDialog(win.ctx, "assignments", None, {}, win).widgets.values() if isinstance(w, DateField)))
         for mode in ("Dark", "System", "Light"):
             core.settings.set("theme", mode)
             win.apply_theme()
