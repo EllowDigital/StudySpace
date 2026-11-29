@@ -1,0 +1,26 @@
+Fix:
+
+in assignment auto fetch subject faculy if present same will auto fill in assignment faculy 
+
+an and also fix show group wise tbale like first semester subject in group same for assignment there will of each subject and semestee so easy to view user experience ui will more help full and also in seting add option turn off attendeence section or another section 
+
+semester 1:
+	-> subjects
+		-> list
+semester 1:
+	-> subjects
+		-> assignment 
+				- subject - -> aissgnemnt 1, assignment lsit 
+
+or more customisation of view 
+
+soem student tcan turn off their lesson for each unti because some student have only unit no lesson this option are also available 
+
+and also in exam list or table also show like group 
+
+semester 1:
+	-> quiz 1
+		-> subject
+
+
+also improve if i add document files in notes diocument ot will copy from source and make dir in my data fodler will notes and according subject or unit same doc and copy it from space to this directorya nd also it will open by link by ioptions present 
