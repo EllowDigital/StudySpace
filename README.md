@@ -1,70 +1,61 @@
+<div align="center">
+
 # Study Space Pro
 
-Study Space Pro is an offline-first desktop application for organizing academic work. It brings coursework, study planning, attendance, and academic progress into one place, with data stored locally in SQLite.
+**Plan smarter. Learn consistently.**
 
-## Features
+An offline-first desktop workspace for managing coursework, study plans, attendance and academic progress.
 
-- Organize academic structure, semesters, subjects, and syllabus progress.
-- Track assignments, exams, results, attendance, and project milestones.
-- Plan study sessions and tasks, and keep notes and learning resources together.
-- Review progress with dashboard summaries and analytics.
-- Generate PDF reports.
-- Create and restore verified database backups.
+![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square)
+![GUI](https://img.shields.io/badge/GUI-PySide6-41CD52?style=flat-square)
+![Database](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square)
 
-## Technology
+</div>
 
-- Python 3.9+
-- PySide6 (Qt 6) for the desktop interface
-- SQLite for local data storage
-- ReportLab for PDF reports
-- uharfbuzz for optional Hindi and Indic text shaping in PDFs
+---
 
-## Getting started
+## Overview
 
-### Requirements
+- Organize semesters, subjects, syllabus progress, assignments, exams and results.
+- Track attendance, project milestones, study sessions, tasks, notes and resources.
+- Review dashboard analytics, generate PDF reports and create or restore verified database backups.
 
-Install Python 3.9 or newer. A virtual environment is recommended.
+## Quick start
+
+Install Python 3.9+ and run the following in PowerShell:
 
 ```powershell
+git clone https://github.com/EllowDigital/StudySpace.git
+cd StudySpace
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe study_space.py
 ```
 
-### Run the application
+## Developer reference
 
-```powershell
-python study_space.py
-```
+| Command | Purpose |
+| :--- | :--- |
+| `python study_space.py --version` | Show the application version |
+| `python study_space.py --check` | Check dependencies and database |
+| `python study_space.py --selftest` | Run built-in automated tests |
+| `python study_space.py --db PATH` | Select a database file |
+| `python study_space.py --write-requirements` | Generate the dependency list |
 
-## Command-line options
-
-```text
-python study_space.py --version
-python study_space.py --check
-python study_space.py --selftest
-python study_space.py --db "C:\path\to\study_space_pro.db"
-python study_space.py --write-requirements
-```
-
-- `--version` prints the application version.
-- `--check` reports dependency status and checks the database.
-- `--selftest` runs the built-in automated test suite.
-- `--db PATH` selects a database file.
-- `--write-requirements` writes the application's dependency list to `requirements.txt`.
+`study_space.py` contains the application and self-tests. See [requirements.txt](requirements.txt) for dependencies, including PySide6, ReportLab and optional Indic PDF text shaping via uharfbuzz.
 
 ## Data and backups
 
-The database, backups, and log are stored locally. By default, the application uses the directory containing the existing database or the application when that directory is writable; otherwise, it uses the per-user data directory. Set `STUDY_SPACE_HOME` to choose a data directory, or pass `--db PATH` to select a database file directly.
+Data, backups and logs remain local. Set `STUDY_SPACE_HOME` to select a data directory, or use `--db PATH`. By default, the app uses the directory containing the existing database or the application when writable, otherwise the per-user data directory. Database migrations are transactional and versioned, with a verified backup before pending upgrades.
 
-Database upgrades are versioned and transactional. Before applying pending upgrades to an existing database, the application creates a verified backup.
+Use test databases for development; never publish personal academic records, local databases or logs.
 
-## Development
+## Support
 
-Run the built-in tests with:
+Report reproducible issues with your operating system, Python version and reproduction steps. See [Issues](https://github.com/EllowDigital/StudySpace/issues). No repository-wide license file was identified on the current branch; confirm reuse permissions with the maintainer.
 
-```powershell
-python study_space.py --selftest
-```
+---
 
-The application and its self-tests are maintained in `study_space.py`. Runtime dependencies are listed in `requirements.txt`.
+<div align="center">
+<sub>Developed by <a href="https://github.com/EllowDigital">EllowDigital</a></sub>
+</div>
