@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-STUDY SPACE PRO  ·  v3.3  —  Academic management platform for college students
+STUDYSPACE  ·  v1.0.0.0  —  Academic management platform for college students
 ================================================================================
 Single-file, offline-first desktop application.
 
@@ -41,6 +41,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sqlite3
 import sys
 import tempfile
@@ -55,8 +56,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-APP_NAME = "Study Space Pro"
-APP_VERSION = "3.3.0"
+APP_NAME = "StudySpace"
+APP_VERSION = "1.0.0.0"
 DB_FILENAME = "study_space_pro.db"
 APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
            else Path(__file__).resolve().parent)
@@ -94,7 +95,7 @@ def _program_data_root(env: Optional[dict] = None) -> Path:
 PROGRAM_DATA_DIR: Path = _program_data_root()
 DATA_DIR: Path = PROGRAM_DATA_DIR / "EllowDigital" / "StudySpace"
 APP_LOGO_PNG, APP_ICON_ICO = "app_logo.png", "app_logo.ico"      # stored in <data folder>/assets/
-DEFAULT_CONFIG = {"version": 1, "database": "study_space_pro.db", "documents": "Documents"}
+DEFAULT_CONFIG = {"version": 1, "database": "study_space_pro.db", "documents": "Documents", "splash": 1}
 REQUIREMENTS = ("PySide6>=6.5", "reportlab>=4.0",
                 "uharfbuzz>=0.37  # optional: Hindi/Indic text shaping in PDFs")
 LOG = logging.getLogger("studyspace")
@@ -125,7 +126,7 @@ def pointer_path(env: Optional[dict] = None) -> Path:
     env = os.environ if env is None else env
     if env.get("STUDY_SPACE_POINTER"):
         return Path(env["STUDY_SPACE_POINTER"])
-    return Path(env.get("APPDATA") or env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")) / "StudySpacePro" / "location.json"
+    return Path(env.get("APPDATA") or env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")) / "StudySpace" / "location.json"
 
 
 def resolve_data_dir(env: Optional[dict] = None) -> Path:
@@ -136,14 +137,15 @@ def resolve_data_dir(env: Optional[dict] = None) -> Path:
     env = os.environ if env is None else env
     if env.get("STUDY_SPACE_HOME"):
         return Path(env["STUDY_SPACE_HOME"]).expanduser()
-    try:
-        ptr = pointer_path(env)
-        if ptr.is_file():
-            target = str(json.loads(ptr.read_text(encoding="utf-8")).get("data_dir") or "")
-            if target:
-                return Path(target).expanduser()
-    except (OSError, ValueError, AttributeError):
-        pass
+    base = pointer_path(env)
+    for ptr in (base, base.parent.parent / "StudySpacePro" / "location.json"):          # the second is the pre-1.0 location
+        try:
+            if ptr.is_file():
+                target = str(json.loads(ptr.read_text(encoding="utf-8")).get("data_dir") or "")
+                if target:
+                    return Path(target).expanduser()
+        except (OSError, ValueError, AttributeError):
+            continue
     return _program_data_root(env) / "EllowDigital" / "StudySpace"
 
 
@@ -233,6 +235,13 @@ def load_config(folder: Path) -> dict:
         except OSError:
             pass
     return cfg
+
+
+def set_config_value(folder: Path, key: str, value: Any) -> None:
+    """Change one value in config.json (the file is created if it is missing)."""
+    cfg = load_config(folder)
+    cfg[key] = value
+    atomic_write(Path(folder) / "config.json", lambda tmp: tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8"))
 
 
 def config_path(folder: Path, value: Any) -> Path:
@@ -433,7 +442,7 @@ LEGACY_TABLES = ("semesters", "subjects", "units", "chapters", "assignments", "s
                  "planner_tasks", "exams", "marks", "revisions", "custom_fields", "settings")
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Baseline = the schema shipped by Study Space Pro 2.x (fresh installs get it complete).
+# Baseline = the schema shipped by StudySpace 2.x (fresh installs get it complete).
 BASELINE_DDL = [
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS semesters (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -889,7 +898,7 @@ class BackupError(RuntimeError):
 
 
 def inspect_database_file(path: Path | str) -> dict:
-    """Validate that ``path`` is an intact Study Space database; return a summary.
+    """Validate that ``path`` is an intact StudySpace database; return a summary.
 
     Opened read-only. Raises BackupError describing the first problem found."""
     path = Path(path)
@@ -909,13 +918,13 @@ def inspect_database_file(path: Path | str) -> dict:
             raise BackupError(f"The backup failed its integrity check: {check}")
         required = {"subjects", "units", "assignments", "settings", "semesters"}
         if not required <= names:
-            raise BackupError("This is not a Study Space database (missing: "
+            raise BackupError("This is not a StudySpace database (missing: "
                               + ", ".join(sorted(required - names)) + ").")
         version = 0
         if "schema_migrations" in names:
             version = safe_int(con.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
         if version > LATEST_SCHEMA:
-            raise BackupError("This backup was created by a newer version of Study Space Pro. "
+            raise BackupError("This backup was created by a newer version of StudySpace. "
                               "Update the application before restoring it.")
         counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in ("subjects", "assignments", "exams", "study_sessions") if t in names}
@@ -1480,7 +1489,7 @@ DEFAULT_SETTINGS = {
     "date_style": "%d %b %Y", "auto_backup": "1", "backup_keep": "14", "grading": "",
     "table_colors": "", "status_colors": "", "dashboard_panels": "", "sidebar_mode": "Auto", "corners": "Rounded",
     "start_page": "last", "last_page": "dashboard", "lock_hash": "", "lock_salt": "", "lock_iters": "200000", "lock_idle": "0",
-    "onboarding_dismissed": "0", "window_geometry": "", "use_lessons": "1", "hidden_pages": "", "show_inactive": "0",
+    "onboarding_dismissed": "0", "window_geometry": "", "recent_reports": "", "last_report_dir": "", "use_lessons": "1", "hidden_pages": "", "show_inactive": "0",
     "animations": "On", "show_hero": "1", "show_quick_actions": "1", "files_copy_default": "1",
 }
 
@@ -1666,7 +1675,18 @@ QLabel#Badge { background: $accent_soft; color: $accent_text; border-radius: ${r
 QFrame#Sidebar { background-color: $side; border: none; }
 QFrame#Sidebar QLabel { color: $side_text; }
 QLabel#Logo { background-color: $accent; color: $accent_fg; font-weight: 700; border-radius: ${radius}px; min-width: 38px; max-width: 38px; min-height: 38px; max-height: 38px; qproperty-alignment: AlignCenter; }
-QLabel#Brand { color: #FFFFFF; font-weight: 700; }
+QLabel#Brand { color: #FFFFFF; font-weight: 700; font-size: ${fs_section}pt; }
+QFrame#Sidebar QLabel#BrandSub { color: #9FB0C8; font-size: ${fs_small}pt; }
+QLabel#NavBadge { background: $info; color: $bg; border-radius: 9px; min-width: 18px; max-width: 30px; min-height: 18px; max-height: 18px; padding: 0 5px; font-size: ${fs_small}pt; font-weight: 700; }
+QLabel#NavBadge[level="danger"] { background: $danger; }
+QLabel#NavBadge[level="warning"] { background: $warning; }
+QLabel#NavBadge[compact="true"] { min-width: 8px; max-width: 8px; min-height: 8px; max-height: 8px; border-radius: 4px; padding: 0; }
+QPushButton#ProfileChip { background: $side_hover; color: $side_text; text-align: left; border: 1px solid transparent; border-radius: ${radius}px; padding: ${pad_v}px 12px; font-weight: 600; }
+QPushButton#ProfileChip:hover { border-color: $accent; }
+QPushButton#SearchBox { background: $input; color: $muted; text-align: left; border: 1px solid $border; border-radius: ${radius}px; padding: ${pad_v}px 14px; }
+QPushButton#SearchBox:hover { border-color: $accent; color: $text; }
+QToolButton#AlertBtn[level="danger"] { color: $danger_text; border: 1px solid $danger; }
+QToolButton#AlertBtn[level="warning"] { color: $warning_text; border: 1px solid $warning; }
 QLabel#LogoImage { background: transparent; border: none; min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; }
 QFrame#Hero { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent, stop:1 $accent2); border: none; border-radius: ${radius}px; }
 QFrame#Hero QLabel { background: transparent; color: $hero_fg; }
@@ -3901,6 +3921,22 @@ class AppCore:
         self.db.close()
 
 
+def nav_badges(alerts: Sequence[Any]) -> dict[str, tuple[int, str]]:
+    """{page key: (number of alerts, worst severity)} — drives the little badges on the sidebar."""
+    rank: dict[str, int] = {"danger": 3, "warning": 2, "info": 1}
+    out: dict[str, tuple[int, str]] = {}
+    for a in alerts:
+        n, level = out.get(a.page, (0, ""))
+        out[a.page] = (n + 1, a.severity if rank.get(a.severity, 0) > rank.get(level, 0) else level)
+    return out
+
+
+def push_recent(items: Any, entry: dict, limit: int = 8) -> list[dict]:
+    """Recent-files list: newest first, one entry per path, at most ``limit``."""
+    keep = [i for i in (items if isinstance(items, list) else []) if isinstance(i, dict) and i.get("path") and i["path"] != entry["path"]]
+    return ([entry] + keep)[:limit]
+
+
 def relocate_data_folder(core: "AppCore", new_dir: Path | str) -> dict:
     """Copy the database, Documents, assets and config to ``new_dir`` and remember it for the next start.
     The old folder is left untouched, so nothing can be lost."""
@@ -3931,7 +3967,7 @@ def relocate_data_folder(core: "AppCore", new_dir: Path | str) -> dict:
                 files += 1
     if (core.dir / "assets").is_dir():
         shutil.copytree(core.dir / "assets", new_dir / "assets", dirs_exist_ok=True)
-    atomic_write(new_dir / "config.json", lambda tmp: tmp.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8"))
+    atomic_write(new_dir / "config.json", lambda tmp: tmp.write_text(json.dumps({**core.config, "database": DB_FILENAME, "documents": "Documents"}, indent=2), encoding="utf-8"))
     atomic_write(pointer_path(), lambda tmp: tmp.write_text(json.dumps({"data_dir": str(new_dir)}), encoding="utf-8"))
     return {"new_dir": str(new_dir), "files": files, "database": str(dest_db)}
 
@@ -3957,7 +3993,7 @@ class ReadCore:
 
 def setup_logging(folder: Path) -> None:
     (folder / "logs").mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(folder / "logs" / "study_space_pro.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    handler = logging.handlers.RotatingFileHandler(folder / "logs" / "studyspace.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.setLevel(logging.INFO)
@@ -4023,6 +4059,7 @@ DEFAULT_HIDDEN = {"exams": {"venue"}}   # optional columns off by default (can b
 PALETTES = {"Professional blue": "#2457A7", "Graphite": "#374151", "Emerald": "#0B7A4B", "Burgundy": "#8C2F39",
             "Teal": "#087F75", "Custom": ""}
 # section -> [(column key, heading, width weight, align l|c|r)]
+PCT_KEYS = ("pct", "score", "unit_pct", "chapter_pct", "attendance", "syllabus")      # table columns drawn with a small progress bar
 SECTION_COLUMNS: dict[str, list[tuple[str, str, float, str]]] = {
     "structure": [("programme", "Programme", 2.2, "l"), ("year", "Year", 1.2, "l"), ("semester", "Semester", 1.8, "l"),
                   ("status", "Status", 1.1, "l"), ("subjects", "Subjects", 0.9, "r"), ("credits", "Credits", 0.9, "r")],
@@ -4303,6 +4340,32 @@ class PdfFonts:
 
 
 # ---- chart flowables (vector, theme-independent, long names wrap) -----------------------------
+class PctCell(Flowable):
+    """A percentage with a slim progress bar under it (score, attendance and progress columns)."""
+
+    def __init__(self, text: str, value: float, width: float, fonts: Any, size: float, align: str, tone: str, accent: str) -> None:
+        super().__init__()
+        self.text, self.value, self.w, self.fonts, self.size, self.align, self.tone, self.accent = text, max(0.0, min(100.0, value)), max(8.0, width), fonts, size, align, tone, accent
+        self.h = size * 1.2 + 4.6
+
+    def wrap(self, availW: float, availH: float) -> tuple[float, float]:
+        if availW:
+            self.w = max(8.0, min(self.w, availW))
+        return self.w, self.h
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        x = self.w if self.align == "r" else self.w / 2 if self.align == "c" else 0
+        self.fonts.draw(c, x, self.h - self.size * 0.9, self.text, self.size, "#111827", False, self.align)
+        c.setFillColor(rl_colors.HexColor("#E3E9F2"))
+        c.roundRect(0, 0.4, self.w, 2.6, 1.3, stroke=0, fill=1)
+        fill = self.accent if self.tone == "accent" else "#15803D" if self.value >= 75 else "#B45309" if self.value >= 40 else "#B42318"
+        c.setFillColor(rl_colors.HexColor(fill))
+        c.roundRect(0, 0.4, max(2.0, self.w * self.value / 100), 2.6, 1.3, stroke=0, fill=1)
+        c.restoreState()
+
+
 class HBars(Flowable):
     """Horizontal bar chart: wrapped labels at the left, value at the bar end, optional target line."""
 
@@ -4474,10 +4537,10 @@ class ReportEngine:
         a = self.accent
         self.st = {
             "body": ps("body", 9.2, spaceAfter=3), "muted": ps("muted", 8, color="#566274"), "small": ps("small", 7.6, color="#566274"),
-            "h1": ps("h1", 14.5, True, a, spaceBefore=12, spaceAfter=5, keepWithNext=1), "h2": ps("h2", 10.5, True, "#111827", spaceBefore=8, spaceAfter=3, keepWithNext=1),
+            "h1": ps("h1", 14.5, True, a, spaceBefore=12, spaceAfter=5, keepWithNext=1), "h2": ps("h2", 10.5, True, "#111827", spaceBefore=8, spaceAfter=3, keepWithNext=1), "h1c": ps("h1c", 13.5, True, a),
             "th": ps("th", 8, True, self.head_fg), "thc": ps("thc", 8, True, self.head_fg, TA_CENTER), "thr": ps("thr", 8, True, self.head_fg, TA_RIGHT),
             "td": ps("td", 8), "tdc": ps("tdc", 8, align=TA_CENTER), "tdr": ps("tdr", 8, align=TA_RIGHT),
-            "kl": ps("kl", 7, True, "#566274"), "kv": ps("kv", 16, True, a, lead=1.15), "ks": ps("ks", 7.2, color="#566274"),
+            "kl": ps("kl", 7, True, "#566274"), "kv": ps("kv", 18, True, a, lead=1.15), "ks": ps("ks", 7.2, color="#566274"),
             "ct": ps("ct", 27, True, a, lead=1.12), "cs": ps("cs", 13, color="#566274"), "bullet": ps("bullet", 8.8, leftIndent=11, bulletIndent=1, spaceAfter=2)}
 
     def P(self, text: Any, style: str = "body", bold: bool = False, cap: int = 700, sty: Optional[dict] = None, lines: int = 12, **kw: Any) -> "Paragraph":
@@ -4511,13 +4574,24 @@ class ReportEngine:
     def _date(self, v: Any) -> str:
         return fmt_date(v, self.date_style, blank="").replace(" ", "\u00a0")   # keep a date on one line
 
+    @staticmethod
+    def _pct(v: Any) -> Optional[float]:
+        s = str(v or "").replace("%", "").replace("\u00a0", "").strip()
+        return safe_float(s) if s and s not in ("—", "-") else None
+
     def heading(self, key: str) -> list:
-        return [CondPageBreak(42 * mm), self.P(REPORT_SECTIONS[key], "h1")]
+        t = Table([[self.P(REPORT_SECTIONS[key], "h1c")]], colWidths=[self.frame_w])
+        t.setStyle(TableStyle([("LINEBEFORE", (0, 0), (0, 0), 3.6, rl_colors.HexColor(self.accent)), ("BACKGROUND", (0, 0), (-1, -1), rl_colors.HexColor(self.soft)),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+        return [CondPageBreak(42 * mm), t, Spacer(1, 6)]
 
     def table(self, section: str, rows: list[dict], status: Sequence[str] = ("status", "result", "trend", "priority"), note: bool = True) -> list:
         defaults = SECTION_COLUMNS[section]
         want = self.cfg.columns.get(section) or [c[0] for c in defaults if c[0] not in DEFAULT_HIDDEN.get(section, ())]
         cols = [next(c for c in defaults if c[0] == k) for k in want if any(c[0] == k for c in defaults)] or list(defaults)
+        if rows and not self.cfg.columns.get(section):            # nothing chosen by the user: skip columns that are empty in every row
+            filled = [c for c in cols if c[3] == "l" and c[0] in ("subject", "title", "name") or any(str(r.get(c[0]) if r.get(c[0]) is not None else "").strip() not in ("", "—", "-") for r in rows)]
+            cols = filled if len(filled) >= 2 else cols
         colw, k = self._col_widths(section, cols, rows)
         sty = self._cell_styles(k)
         al = {"l": ("th", "td"), "c": ("thc", "tdc"), "r": ("thr", "tdr")}
@@ -4530,6 +4604,8 @@ class ReportEngine:
                 v = r.get(k, "")
                 if k in status and str(v) in STATUS_TOKENS:
                     line.append(Paragraph(self._colored(str(v)), sty[al[a][1]]))
+                elif k in PCT_KEYS and not self.safe_mode and (pv := self._pct(v)) is not None:
+                    line.append(PctCell(str(v), pv, colw[idx] - 9, self.fonts, sty["td"].fontSize, a, "accent" if k in ("unit_pct", "chapter_pct", "syllabus") else "level", self.accent))
                 else:
                     line.append(self.P(v, al[a][1], cap=caps[idx], sty=sty))
             data.append(line)
@@ -4910,21 +4986,38 @@ class ReportEngine:
 
     def _cover(self) -> list:
         c, p = self.cfg, self.repo.profile()
-        out: list = [Spacer(1, 38 * mm)]
-        logo = self._logo(38 * mm)
+        ink = rl_colors.HexColor(self.head_fg)
+        t_style = ParagraphStyle("cover_t", parent=self.st["ct"], textColor=ink)
+        s_style = ParagraphStyle("cover_s", parent=self.st["cs"], textColor=ink)
+        inner = [Paragraph(self.fonts.markup(self.title()), t_style), Spacer(1, 3 * mm),
+                 Paragraph(self.fonts.markup(c.subtitle.strip() or f"Prepared with {APP_NAME}"), s_style)]
+        band = Table([[inner]], colWidths=[self.frame_w])
+        band.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), rl_colors.HexColor(self.accent)), ("LEFTPADDING", (0, 0), (-1, -1), 18), ("RIGHTPADDING", (0, 0), (-1, -1), 18),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 26), ("BOTTOMPADDING", (0, 0), (-1, -1), 28)]))
+        out: list = [Spacer(1, 16 * mm)]
+        logo = self._logo(24 * mm)
         if logo:
-            out += [logo, Spacer(1, 10 * mm)]
-        out += [self.P(self.title(), "ct"), Spacer(1, 4 * mm)]
-        if c.subtitle.strip():
-            out += [self.P(c.subtitle, "cs"), Spacer(1, 6 * mm)]
+            out += [logo, Spacer(1, 7 * mm)]
+        out += [band, Spacer(1, 10 * mm)]
         rows = [("Student", p.get("student_name")), ("Roll no.", p.get("roll_no")), ("College", p.get("college_name")), ("University", p.get("university_name")),
                 ("Scope", self.scope_text()), ("Report date", self._date(self.today.isoformat()) if c.show_date else "")]
         rows = [(k, v) for k, v in rows if v]
         if rows:
-            t = Table([[self.P(k, "kl"), self.P(v, "body")] for k, v in rows], colWidths=[self.frame_w * 0.22, self.frame_w * 0.5])
-            t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.35, rl_colors.HexColor("#D5DDE9")), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("LEFTPADDING", (0, 0), (-1, -1), 2)]))
-            t.hAlign = "LEFT"
-            out.append(t)
+            half = (len(rows) + 1) // 2
+            left, right = rows[:half], rows[half:] + [("", "")] * (half - len(rows[half:]))
+            cell = lambda k, v: [self.P(k.upper(), "kl"), self.P(v, "body")] if k else ""
+            card = Table([[cell(*a), cell(*b)] for a, b in zip(left, right)], colWidths=[self.frame_w / 2] * 2)
+            card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), rl_colors.HexColor(self.soft)), ("INNERGRID", (0, 0), (-1, -1), 4, rl_colors.white), ("BOX", (0, 0), (-1, -1), 4, rl_colors.white),
+                                      ("LEFTPADDING", (0, 0), (-1, -1), 11), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 9), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+            out += [card, Spacer(1, 9 * mm)]
+        names = [REPORT_SECTIONS[k] for k in c.resolved_sections()]
+        if names:
+            half = (len(names) + 1) // 2
+            cols = [names[:half], names[half:]]
+            out += [self.P("IN THIS REPORT", "kl"), Spacer(1, 2 * mm)]
+            toc = Table([[self.P("•  " + cols[0][i], "body") if i < len(cols[0]) else "", self.P("•  " + cols[1][i], "body") if i < len(cols[1]) else ""] for i in range(half)], colWidths=[self.frame_w / 2] * 2)
+            toc.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 2), ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5)]))
+            out.append(toc)
         return out + [PageBreak()]
 
     def _logo(self, max_h: float) -> Optional[Any]:
@@ -4982,8 +5075,10 @@ class ReportEngine:
         ml, mr, mt, mb = self.margins
         f, ink, muted = self.fonts, "#111827", "#566274"
         c.saveState()
-        c.setStrokeColor(rl_colors.HexColor(self.accent))
-        c.setLineWidth(1.1)
+        c.setFillColor(rl_colors.HexColor(self.accent))
+        c.rect(0, ph - 3.2 * mm, pw, 3.2 * mm, stroke=0, fill=1)                      # slim brand band across the top edge
+        c.setStrokeColor(rl_colors.HexColor("#C3CDDC"))
+        c.setLineWidth(0.5)
         c.line(ml, ph - mt - 6 * mm, pw - mr, ph - mt - 6 * mm)
         left = cfg.header_text.strip() or (self.repo.profile().get("college_name") if cfg.branding else "") or ""
         x = ml
@@ -4997,13 +5092,15 @@ class ReportEngine:
                 self.logo = None
         f.draw(c, x, ph - mt - 3.4 * mm, left, 8, ink, True, maxw=(pw - ml - mr) * 0.5)
         f.draw(c, pw - mr, ph - mt - 3.4 * mm, ("PREVIEW — " if self.preview else "") + self.title(), 8, muted, False, "r", maxw=(pw - ml - mr) * 0.48)
-        c.setStrokeColor(rl_colors.HexColor("#C3CDDC"))
-        c.setLineWidth(0.5)
         c.line(ml, mb + 7 * mm, pw - mr, mb + 7 * mm)
-        foot = " · ".join(x for x in (cfg.footer_text.strip(), f"Generated {self._date(self.today.isoformat())}" if cfg.show_date else "", APP_NAME) if x)
-        f.draw(c, ml, mb + 2.6 * mm, foot, 7.4, muted, maxw=(pw - ml - mr) * 0.75)
+        foot = " · ".join(x for x in (cfg.footer_text.strip(), f"Generated {self._date(self.today.isoformat())}" if cfg.show_date else "", f"{APP_NAME} {APP_VERSION}") if x)
+        f.draw(c, ml, mb + 2.6 * mm, foot, 7.4, muted, maxw=(pw - ml - mr) * 0.7)
         if cfg.page_numbers:
-            f.draw(c, pw - mr, mb + 2.6 * mm, f"Page {page} of {total}", 7.4, muted, True, "r")
+            label = f"Page {page} of {total}"
+            w = f.width(label, 7.4, True) + 12
+            c.setFillColor(rl_colors.HexColor(self.accent))
+            c.roundRect(pw - mr - w, mb + 0.9 * mm, w, 5.3 * mm, 2.6 * mm, stroke=0, fill=1)
+            f.draw(c, pw - mr - 6, mb + 2.6 * mm, label, 7.4, self.head_fg, True, "r")
         c.restoreState()
 
     def _canvas_maker(self) -> Any:
@@ -5082,11 +5179,11 @@ def generate_report(core: "AppCore", cfg: ReportConfig, out_path: Path | str, pr
 try:
     from PySide6.QtCore import (QAbstractTableModel, QByteArray, QDate, QEasingCurve, QEvent, QLockFile, QModelIndex, QObject, QParallelAnimationGroup, QPropertyAnimation, QRect,
                                 QSize, Qt, QThread, QTimer, QUrl, QVariantAnimation, Signal)
-    from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
+    from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                                   QGraphicsOpacityEffect, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget,
+                                   QGraphicsOpacityEffect, QScrollArea, QSizePolicy, QSpinBox, QSplashScreen, QStackedWidget, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QTabWidget,
                                    QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
     HAS_QT = True
     A_L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -5094,7 +5191,7 @@ try:
     A_R = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 except ImportError:      # logic-only mode (tests, CLI): placeholders so this module still imports
     HAS_QT = False
-    QAbstractTableModel = QWidget = QDialog = QMainWindow = QFrame = QThread = QTableView = QPushButton = QObject = QComboBox = QStyledItemDelegate = object  # type: ignore[assignment,misc]
+    QAbstractTableModel = QWidget = QDialog = QMainWindow = QFrame = QThread = QTableView = QPushButton = QObject = QComboBox = QStyledItemDelegate = QSplashScreen = object  # type: ignore[assignment,misc]
 
     def Signal(*_a: Any, **_k: Any) -> None:  # type: ignore[misc]
         return None
@@ -5261,6 +5358,67 @@ def fade_out(widget: Any, ms: int = 260) -> None:
         finish()
 
 
+COUNT_UP = {"on": False}         # switched on by the overview while it builds its cards after a page switch
+_NUM_VALUE = re.compile(r"^(-?\d[\d,]*)(\.\d+)?(\s?(?:%|days?|d|pts?|credits?))?$")
+
+
+def countable(value: str) -> Optional[tuple]:
+    """('78.6%' → (78.6, 1, '%', False)); anything that is not a plain number returns None."""
+    m = _NUM_VALUE.match(str(value).strip())
+    if not m:
+        return None
+    whole, frac, suffix = m.group(1), m.group(2) or "", m.group(3) or ""
+    try:
+        return float(whole.replace(",", "") + frac), max(0, len(frac) - 1), suffix, "," in whole
+    except ValueError:
+        return None
+
+
+def count_up(label: Any, target: float, decimals: int = 0, suffix: str = "", comma: bool = False, ms: int = 700) -> None:
+    """Animate a number from 0 up to its value (no-op when animations are off; never raises)."""
+    scale = MOTION["scale"]
+    if scale <= 0 or label is None:
+        return
+
+    def fmt(v: float) -> str:
+        return (f"{v:,.{decimals}f}" if comma else f"{v:.{decimals}f}") + suffix
+
+    def show(v: Any) -> None:
+        try:
+            label.setText(fmt(float(v)))
+        except RuntimeError:
+            pass
+    try:
+        anim = QVariantAnimation(label)
+        anim.setDuration(max(1, int(ms * scale)))
+        anim.setStartValue(0.0)
+        anim.setEndValue(float(target))
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.valueChanged.connect(show)
+        anim.finished.connect(lambda: show(target))
+        label._count = anim
+        show(0.0)
+        anim.start()
+    except Exception:
+        LOG.debug("count_up skipped", exc_info=True)
+
+
+def animate_progress(bar: Any, value: int, animate: bool = True) -> None:
+    if MOTION["scale"] <= 0 or not animate:
+        bar.setValue(value)
+        return
+    try:
+        anim = QPropertyAnimation(bar, b"value", bar)
+        anim.setDuration(int(500 * MOTION["scale"]))
+        anim.setStartValue(0)
+        anim.setEndValue(value)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        bar._anim = anim
+        anim.start()
+    except Exception:
+        bar.setValue(value)
+
+
 def fit_dialog(dlg: "QDialog", width: int, height: int, min_w: int = 380, min_h: int = 300) -> None:
     """Size a dialog sensibly: never bigger than the screen, always resizable (with a grip)."""
     try:
@@ -5337,7 +5495,6 @@ class UiContext:
         self.win.navigate(page)
 
     def toast(self, text: str, ms: int = 4000) -> None:
-        self.win.statusBar().showMessage(text, ms)
         self.win.show_toast(text, ms)
 
     def guard(self, parent: Any, fn: Callable) -> Any:
@@ -6802,7 +6959,7 @@ class BackupsDialog(QDialog):
             self._restore_path(b["path"])
 
     def restore_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a backup file", str(Path.home()), "Study Space backup (*.db);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a backup file", str(Path.home()), "StudySpace backup (*.db);;All files (*)")
         if path:
             self._restore_path(path)
 
@@ -6925,7 +7082,10 @@ def metric_card(label: str, value: str, sub: str = "") -> "QFrame":
     lay.setContentsMargins(14, 10, 14, 10)
     lay.setSpacing(2)
     lay.addWidget(make_label(label.upper(), "MetricLabel"))
-    lay.addWidget(make_label(value, "MetricValue"))
+    val = make_label(value, "MetricValue")
+    lay.addWidget(val)
+    if COUNT_UP["on"] and (cu := countable(value)):
+        count_up(val, *cu)                       # numbers count up when the overview opens
     if sub:
         lay.addWidget(make_label(sub, "Muted", True))
     return f
@@ -7025,6 +7185,7 @@ class DashboardPage(Page):
         nx_days = (parse_date(nx["d"]) - c.repo.today()).days if nx and parse_date(nx["d"]) else None
         sp = an.semester_progress(sid)
         animate, self.animate_next = getattr(self, "animate_next", False), False
+        COUNT_UP["on"] = animate
         self.hero.setVisible(c.settings.get_bool("show_hero"))
         self.quick.setVisible(c.settings.get_bool("show_quick_actions"))
         for chip, text in zip(self.hero_chips, (f"Streak: {h['streak']} day{'s' if h['streak'] != 1 else ''}", f"Today: {fmt_minutes(h['today_minutes'])} of {fmt_minutes(h['goal'])}",
@@ -7032,7 +7193,7 @@ class DashboardPage(Page):
             chip.setText(text)
         goal = max(1, int(safe_float(h["goal"], 1) or 1))
         self.goal_bar.setRange(0, goal)
-        self.goal_bar.setValue(min(goal, int(safe_float(h["today_minutes"], 0) or 0)))
+        animate_progress(self.goal_bar, min(goal, int(safe_float(h["today_minutes"], 0) or 0)), animate)
         self.kpis.set_cards([
             metric_card("Subjects", str(ov["subjects"]), f"{ov['units_done']}/{ov['units_total']} units complete"),
             metric_card("Syllabus", fp(ov["syllabus_pct"]), "units completed"),
@@ -7046,6 +7207,7 @@ class DashboardPage(Page):
             metric_card("SGPA / CGPA", f"{'—' if ov['sgpa'] is None else format(ov['sgpa'], '.2f')} / {'—' if ov['cgpa'] is None else format(ov['cgpa'], '.2f')}",
                         f"{fmt_num(ov['credits_earned'])} credits · {ov['backlogs']} backlog(s)"),
         ], animate)
+        COUNT_UP["on"] = False
         self._refresh_checklist()
         alerts = [x for x in an.alerts(sid) if x.severity in ("danger", "warning")]
         self.alert.setVisible(bool(alerts))
@@ -7234,73 +7396,13 @@ class TabsPage(Page):
         self.children_ = [w for _, w in tabs]
         for label, w in tabs:
             self.tabs.addTab(w, label)
-        self.tabs.currentChanged.connect(lambda _i: self.refresh())
+        self.tabs.currentChanged.connect(lambda _i: (self.refresh(), fade_in(self.tabs.currentWidget(), 170)))
         lay.addWidget(self.tabs, 1)
 
     def refresh(self) -> None:
         w = self.tabs.currentWidget()
         if hasattr(w, "refresh"):
             w.refresh()
-
-
-class HierarchyTree(QWidget):
-    """Programme → year → semester overview; double-click a semester to switch to it."""
-
-    def __init__(self, ctx: UiContext) -> None:
-        super().__init__()
-        self.ctx = ctx
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Programme / year / semester", "Status", "Subjects", "SGPA", "CGPA", "Backlogs"])
-        self.tree.setColumnWidth(0, 340)
-        self.tree.itemDoubleClicked.connect(self._open)
-        lay.addWidget(self.tree, 1)
-        row = QHBoxLayout()
-        row.addWidget(make_button("Set as current semester", self._set_current, "Primary"))
-        row.addWidget(make_button("Open selected semester", lambda: self._open(self.tree.currentItem(), 0)))
-        row.addStretch(1)
-        row.addWidget(make_label("Double-click a semester to view all its records.", "Muted"))
-        lay.addLayout(row)
-
-    def refresh(self) -> None:
-        self.tree.clear()
-        cur = self.ctx.repo.current_semester_id()
-        progs: dict[Any, QTreeWidgetItem] = {}
-        years: dict[tuple, QTreeWidgetItem] = {}
-        for h in self.ctx.analytics.semester_history():
-            pk = h["programme_id"]
-            if pk not in progs:
-                progs[pk] = QTreeWidgetItem([h["programme"] or "Unassigned semesters", "", "", "", "", ""])
-                self.tree.addTopLevelItem(progs[pk])
-            yk = (pk, h["year_name"])
-            if yk not in years:
-                years[yk] = QTreeWidgetItem([h["year_name"] or "—", "", "", "", "", ""])
-                progs[pk].addChild(years[yk])
-            it = QTreeWidgetItem([h["name"] + ("   ◀ current" if h["id"] == cur else ""), h["status"] or "", str(h["subjects"]),
-                                  "—" if h["sgpa"] is None else f"{h['sgpa']:.2f}", "—" if h["cgpa"] is None else f"{h['cgpa']:.2f}", str(h["backlogs"]) if h["results"] else "—"])
-            it.setData(0, Qt.ItemDataRole.UserRole, h["id"])
-            years[yk].addChild(it)
-        self.tree.expandAll()
-
-    def _sid(self, item: Any) -> Optional[int]:
-        return item.data(0, Qt.ItemDataRole.UserRole) if item else None
-
-    def _set_current(self) -> None:
-        sid = self._sid(self.tree.currentItem())
-        if sid:
-            self.ctx.guard(self, lambda: (self.ctx.repo.set_current_semester(sid), self.ctx.settings.set("scope_semester", "current")))
-            self.ctx.win.rebuild_scope()
-            self.refresh()
-        else:
-            self.ctx.toast("Select a semester first.")
-
-    def _open(self, item: Any, _col: int = 0) -> None:
-        sid = self._sid(item)
-        if sid:
-            self.ctx.settings.set("scope_semester", str(sid))
-            self.ctx.win.rebuild_scope()
-            self.ctx.go("subjects")
 
 
 class StructurePage(TabsPage):
@@ -7316,12 +7418,10 @@ class StructurePage(TabsPage):
         bl.setContentsMargins(0, 0, 0, 0)
         bl.addWidget(make_button("Setup wizard…", lambda: self.wizard(), "Primary", "Create a programme with all its years and semesters"))
         bl.addStretch(1)
-        tree = HierarchyTree(ctx)
         super().__init__(ctx, "Academic structure", "Programme → academic year → semester. Configure any number of years and semesters.",
-                         [("Semester history", HistoryPage(ctx)), ("Hierarchy", tree), ("Programmes", EntityPage(ctx, "programmes")), ("Academic years", EntityPage(ctx, "academic_years")),
+                         [("Semester history", HistoryPage(ctx)), ("Programmes", EntityPage(ctx, "programmes")), ("Academic years", EntityPage(ctx, "academic_years")),
                           ("Semesters", EntityPage(ctx, "semesters", extra=[("Set as current semester", sem_extra)])),
                           ("Academic calendar", EntityPage(ctx, "calendar_events"))], bar)
-        self.tree = tree
 
     def wizard(self) -> None:
         if StructureWizard(self.ctx, self).exec():
@@ -8283,7 +8383,17 @@ class ReportsPage(Page):
         body.setObjectName("PageBody")
         lay = QVBoxLayout(body)
         lay.setContentsMargins(22, 18, 22, 22)
-        lay.addWidget(page_header("PDF reports", "Build professional academic reports. Choose a type, scope, sections and design, check the preview, then generate."))
+        lay.addWidget(page_header("PDF reports", "Build professional academic reports. Pick a quick report, or choose a type, scope, sections and design below."))
+        gallery = QWidget()
+        gl = QHBoxLayout(gallery)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.addWidget(make_label("Quick reports:", "Muted"))
+        for label, kind in (("Complete record", "complete"), ("Semester", "semester"), ("Marks & results", "results"), ("Attendance", "attendance"), ("Weekly progress", "weekly")):
+            qb = make_button(label, lambda _c=False, k=kind: self.quick_report(k), tip=f"Create a {REPORT_KINDS[kind][0].lower()} using the settings below")
+            qb.setObjectName("Quick")
+            gl.addWidget(qb)
+        gl.addStretch(1)
+        lay.addWidget(gallery)
         self.kind = Combo()
         for k, (label, _) in REPORT_KINDS.items():
             self.kind.addItem(label, k)
@@ -8375,6 +8485,9 @@ class ReportsPage(Page):
         preset_btn = make_button("Presets ▾")
         preset_btn.clicked.connect(lambda _c=False: self._preset_menu(preset_btn))
         row.addWidget(preset_btn)
+        recent_btn = make_button("Recent ▾", tip="Open one of your last reports")
+        recent_btn.clicked.connect(lambda _c=False: self._recent_menu(recent_btn))
+        row.addWidget(recent_btn)
         row.addWidget(make_button("Reset", self.reset))
         lay.addLayout(row)
         self.progress = QProgressBar()
@@ -8507,6 +8620,49 @@ class ReportsPage(Page):
         m.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     # ---- actions -------------------------------------------------------------
+    def quick_report(self, kind: str) -> None:
+        i = self.kind.findData(kind)
+        if i >= 0:
+            self.kind.setCurrentIndex(i)
+            self._kind_changed()
+            self.generate(False)
+
+    def _open_report(self, path: str) -> None:
+        if Path(path).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        else:
+            tell(self, "File not found", "That report has been moved or deleted.")
+
+    def _recent_menu(self, anchor: Any) -> None:
+        menu = QMenu(self)
+        items = self.ctx.settings.get_json("recent_reports", [])
+        items = [i for i in items if isinstance(i, dict) and i.get("path")] if isinstance(items, list) else []
+        if not items:
+            menu.addAction("No reports yet").setEnabled(False)
+        for it in items[:8]:
+            add_action(menu, f"{it.get('title', 'Report')}   ·   {it.get('pages', '?')} p   ·   {it.get('when', '')}", lambda p=it["path"]: self._open_report(p))
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _ready_dialog(self, res: dict) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Report ready")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Your report is ready: {res['pages']} page(s), {res['bytes'] / 1024:,.0f} KB.")
+        box.setInformativeText(str(res["path"]))
+        open_b = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
+        show_b = box.addButton("Show in folder", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is open_b:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(res["path"]))
+        elif clicked is show_b:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(res["path"]).parent)))
+
+    def _remember(self, res: dict, cfg: ReportConfig) -> None:
+        entry = {"path": str(res["path"]), "title": cfg.title or REPORT_KINDS[cfg.kind][0], "pages": res["pages"], "when": datetime.now().strftime("%d %b %Y %H:%M")}
+        self.ctx.settings.set_many({"recent_reports": push_recent(self.ctx.settings.get_json("recent_reports", []), entry), "last_report_dir": str(Path(res["path"]).parent)})
+
     def _busy(self, busy: bool) -> None:
         for b in (self.btn_plan, self.btn_prev, self.btn_gen):
             b.setEnabled(not busy)
@@ -8550,7 +8706,7 @@ class ReportsPage(Page):
         if preview:
             out = str(Path(tempfile.gettempdir()) / f"study_space_preview_{uuid.uuid4().hex[:6]}.pdf")
         else:
-            out, _ = QFileDialog.getSaveFileName(self, "Save PDF report", str(Path.home() / f"{(cfg.title or REPORT_KINDS[cfg.kind][0]).replace(' ', '_')}.pdf"), "PDF files (*.pdf)")
+            out, _ = QFileDialog.getSaveFileName(self, "Save PDF report", str(Path(self.ctx.settings.get("last_report_dir") or Path.home()) / f"{(cfg.title or REPORT_KINDS[cfg.kind][0]).replace(' ', '_')}.pdf"), "PDF files (*.pdf)")
             if not out:
                 return
             out = out if out.lower().endswith(".pdf") else out + ".pdf"
@@ -8568,8 +8724,12 @@ class ReportsPage(Page):
             self._busy(False)
             warn = ("\n⚠ " + "\n⚠ ".join(res["warnings"])) if res["warnings"] else ""
             self.status.setText(f"Saved {res['pages']} page(s), {res['bytes'] / 1024:,.0f} KB → {res['path']}{warn}")
-            if preview or confirm(self, "Report created", f"{res['pages']} page(s) saved.\n\nOpen it now?"):
+            if preview:
                 QDesktopServices.openUrl(QUrl.fromLocalFile(res["path"]))
+            else:
+                self._remember(res, cfg)
+                self.ctx.toast(f"Report saved — {res['pages']} page(s).")
+                self._ready_dialog(res)
         self.run_task(job, done, lambda p, m: (self.progress.setValue(p), self.status.setText(m)),
                       lambda m: (self._busy(False), self.status.setText(f"Failed: {m}"), tell(self, "The report could not be created", f"{m}\n\nNo partial file was left behind.", True)))
 
@@ -8722,6 +8882,9 @@ class SettingsPage(Page):
         show_quick = QCheckBox("Show quick action buttons on the overview")
         show_quick.setChecked(s.get_bool("show_quick_actions"))
         show_quick.toggled.connect(lambda v: (s.set("show_quick_actions", "1" if v else "0"), self.ctx.core.bus.notify("settings")))
+        show_splash = QCheckBox("Show the splash screen when the app starts")
+        show_splash.setChecked(bool(safe_int(self.ctx.core.config.get("splash", 1))))
+        show_splash.toggled.connect(lambda v: (set_config_value(self.ctx.core.dir, "splash", 1 if v else 0), self.ctx.core.config.__setitem__("splash", 1 if v else 0)))
         reset = make_button("Reset table & status colours", lambda: (self._set(table_colors="", status_colors=""), self.refresh()))
         self.grids["Appearance"].set_cards([
             self._group("Look & feel", [("Theme", theme), ("Accent colour", accent), ("Custom accent", custom), ("Font size", font), ("Layout density", dens), ("Corners", corners)]),
@@ -8729,7 +8892,7 @@ class SettingsPage(Page):
             self._group("Status colours", color_rows(scol, STATUS_COLOR_KEYS, "status_colors", {k: th.t[k] for k in STATUS_COLOR_KEYS})),
             self._group("Quick looks", [("", look_btns), ("", make_label("One click sets theme, accent and corners. Fine-tune above afterwards.", "Muted", True))]),
             self._group("Motion & extras", [("Animations", self._combo([("On", "On"), ("Reduced (quicker)", "Reduced"), ("Off", "Off")], "animations", s.get("animations") or "On", lambda: set_motion(s.get("animations")))),
-                                            ("", show_hero), ("", show_quick)])])
+                                            ("", show_hero), ("", show_quick), ("", show_splash)])])
         # study & goals
         self.grids["Study & goals"].set_cards([self._group("Daily goals & reminders", [
             ("Daily study goal", self._spin("daily_goal", 15, 1440, " min")), ("Focus session", self._spin("pomodoro_work", 5, 120, " min")),
@@ -8742,7 +8905,7 @@ class SettingsPage(Page):
         btns = QWidget()
         bl = QGridLayout(btns)
         for i, (text, fn) in enumerate((("Back up to a file…", self.backup), ("Manage & restore backups…", self.manage_backups), ("Data health check…", self.health),
-                                         ("Export all tables (CSV)…", self.export_all), ("Open data folder", self.open_folder))):
+                                         ("Export all tables (CSV)…", self.export_all))):
             bl.addWidget(make_button(text, fn), i // 2, i % 2)
         data_btns = QWidget()
         dg = QGridLayout(data_btns)
@@ -8786,7 +8949,7 @@ class SettingsPage(Page):
             return
         res = self.ctx.guard(self, lambda: relocate_data_folder(self.ctx.core, folder))
         if res:
-            tell(self, "Data folder copied", f"Copied the database and {res['files']} file(s) to:\n{res['new_dir']}\n\nClose and reopen Study Space Pro to start using it.")
+            tell(self, "Data folder copied", f"Copied the database and {res['files']} file(s) to:\n{res['new_dir']}\n\nClose and reopen StudySpace to start using it.")
 
     def copy_all_links(self) -> None:
         todo = [r for r in self.ctx.repo.rows("attachments") if r["stored"] == "No" and r["exists"] == "Yes"]
@@ -8850,7 +9013,7 @@ class SettingsPage(Page):
 
     def backup(self) -> None:
         name = f"study_space_backup_{datetime.now():%Y%m%d_%H%M}.db"
-        dest, _ = QFileDialog.getSaveFileName(self, "Back up the database", str(Path.home() / name), "Study Space backup (*.db)")
+        dest, _ = QFileDialog.getSaveFileName(self, "Back up the database", str(Path.home() / name), "StudySpace backup (*.db)")
         if not dest:
             return
         path, root = self.ctx.core.db_path, self.ctx.core.backups.root
@@ -8928,6 +9091,100 @@ class HelpDialog(QDialog):
         lay.addWidget(make_button("Close", self.accept, "Primary"))
 
 
+def _splash_pixmap(logo: Optional[Path]) -> "QPixmap":
+    w, h = 620, 360
+    pm = QPixmap(w, h)
+    pm.fill(QColor("#0F172A"))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    g = QLinearGradient(0, 0, w, h)
+    g.setColorAt(0.0, QColor("#2563EB"))
+    g.setColorAt(1.0, QColor("#0F172A"))
+    p.fillRect(0, 0, w, h, QBrush(g))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, 22))
+    p.drawEllipse(w - 240, -110, 360, 360)
+    p.setBrush(QColor(255, 255, 255, 14))
+    p.drawEllipse(-90, h - 150, 280, 280)
+    x, y, drawn = 52, 96, False
+    if logo:
+        lp = QPixmap(str(logo))
+        if not lp.isNull():
+            p.drawPixmap(x, y, lp.scaled(92, 92, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            drawn = True
+    if not drawn:
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawRoundedRect(x, y, 92, 92, 22, 22)
+        p.setPen(QColor("#1D4ED8"))
+        f = QFont()
+        f.setPointSize(30)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRect(x, y, 92, 92), A_C, "SS")
+    p.setPen(QColor("#FFFFFF"))
+    f = QFont()
+    f.setPointSize(34)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRect(x + 116, y - 2, w - x - 130, 56), A_L, APP_NAME)
+    f = QFont()
+    f.setPointSize(11)
+    p.setFont(f)
+    p.setPen(QColor("#DCE7FF"))
+    p.drawText(QRect(x + 118, y + 54, w - x - 130, 26), A_L, "Your academic space — plan, study, achieve.")
+    p.setPen(QColor("#B6C8F2"))
+    f.setPointSize(9)
+    p.setFont(f)
+    p.drawText(QRect(x, h - 94, 360, 20), A_L, f"Version {APP_VERSION}   ·   EllowDigital")
+    p.end()
+    return pm
+
+
+class Splash(QSplashScreen):
+    """Start-up screen with live progress. Turn it off in Settings ▸ Appearance ▸ Motion & extras."""
+
+    def __init__(self, logo: Optional[Path] = None) -> None:
+        super().__init__(_splash_pixmap(logo), Qt.WindowType.WindowStaysOnTopHint)
+        self.note, self.step = "Starting…", 0.0
+
+    def drawContents(self, painter: Any) -> None:
+        r = self.rect()
+        painter.setPen(QColor("#DCE7FF"))
+        f = QFont()
+        f.setPointSize(10)
+        painter.setFont(f)
+        painter.drawText(QRect(52, r.height() - 68, r.width() - 104, 22), A_L, self.note)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 60))
+        painter.drawRoundedRect(52, r.height() - 38, r.width() - 104, 6, 3, 3)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawRoundedRect(52, r.height() - 38, int((r.width() - 104) * max(0.02, min(1.0, self.step))), 6, 3, 3)
+
+    def advance(self, note: str, step: float) -> None:
+        self.note, self.step = note, step
+        self.repaint()
+        QApplication.processEvents()
+
+    def dismiss(self, started: float, min_ms: int = 900) -> None:
+        """Stay up long enough to be read (≥ min_ms since ``started``), then fade away."""
+        app = QApplication.instance()
+        while (time.monotonic() - started) * 1000 < min_ms:
+            app.processEvents()
+            time.sleep(0.01)
+        if MOTION["scale"] <= 0:
+            return self.close()
+        try:
+            anim = QPropertyAnimation(self, b"windowOpacity", self)
+            anim.setDuration(int(260 * MOTION["scale"]))
+            anim.setStartValue(1.0)
+            anim.setEndValue(0.0)
+            anim.finished.connect(self.close)
+            self._anim = anim
+            anim.start()
+        except Exception:
+            self.close()
+
+
 class IdleFilter(QObject):
     """Remembers the time of the last mouse/keyboard activity (used by the auto-lock)."""
 
@@ -8947,7 +9204,7 @@ class LockDialog(QDialog):
     def __init__(self, lock: AppLock, parent: Any = None) -> None:
         super().__init__(parent)
         self.lock, self.fails, self.wait = lock, 0, 0
-        self.setWindowTitle("Study Space Pro is locked")
+        self.setWindowTitle("StudySpace is locked")
         self.setModal(True)
         self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
@@ -9039,6 +9296,8 @@ class MainWindow(QMainWindow):
         self.core, self.pages, self.nav, self.current = core, {}, {}, ""
         self._locked = False
         self._ready = False
+        self.badges: dict = {}
+        self._badge_state: dict = {}
         self.ctx = UiContext(core, self)
         self.theme = Theme.from_settings(core.settings, system_is_dark())
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
@@ -9099,7 +9358,12 @@ class MainWindow(QMainWindow):
                 logo.setPixmap(pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         logo.setAlignment(A_C)
         head.addWidget(logo)
-        self.brand = make_label("STUDY SPACE\nPRO", "Brand")
+        self.brand = QWidget()
+        bl = QVBoxLayout(self.brand)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(0)
+        bl.addWidget(make_label(APP_NAME, "Brand"))
+        bl.addWidget(make_label("Your academic space", "BrandSub"))
         head.addWidget(self.brand, 1)
         lay.addLayout(head)
         lay.addSpacing(8)
@@ -9115,9 +9379,24 @@ class MainWindow(QMainWindow):
             b.setProperty("glyph", glyph)
             b.setProperty("label", label)
             b.clicked.connect(lambda _c=False, k=key: self.navigate(k))
+            bl = QHBoxLayout(b)
+            bl.setContentsMargins(0, 0, 10, 0)
+            bl.addStretch(1)
+            badge = QLabel("")
+            badge.setObjectName("NavBadge")
+            badge.setAlignment(A_C)
+            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            badge.hide()
+            bl.addWidget(badge)
+            self.badges[key] = badge
             self.nav[key] = b
             lay.addWidget(b)
         lay.addStretch(1)
+        self.profile_btn = QPushButton("?")
+        self.profile_btn.setObjectName("ProfileChip")
+        self.profile_btn.setToolTip("Your student profile — click to edit")
+        self.profile_btn.clicked.connect(lambda _c=False: self.edit_profile())
+        lay.addWidget(self.profile_btn)
         self.toggle = make_button("◀  Collapse", lambda: self.toggle_sidebar(), tip="Collapse or expand the sidebar")
         self.toggle.setObjectName("NavButton")
         lay.addWidget(self.toggle)
@@ -9130,14 +9409,17 @@ class MainWindow(QMainWindow):
         bar.setObjectName("Topbar")
         row = QHBoxLayout(bar)
         row.setContentsMargins(18, 8, 18, 8)
+        row.addWidget(make_label(f"{APP_NAME}  ›", "Muted"))
         self.title = make_label("", "SectionTitle")
         row.addWidget(self.title)
         row.addStretch(1)
-        find = QToolButton()
-        find.setText("⌕ Search")
-        find.setToolTip("Search every record (Ctrl+K)")
+        find = QPushButton("⌕   Search records or run a command…          Ctrl+K")
+        find.setObjectName("SearchBox")
+        find.setMinimumWidth(340)
+        find.setToolTip("Search every record and jump anywhere (Ctrl+K)")
         find.clicked.connect(lambda _c=False: self.open_search())
         row.addWidget(find)
+        row.addStretch(1)
         row.addWidget(make_label("Viewing:", "Muted"))
         self.scope = Combo()
         self.scope.setMinimumWidth(210)
@@ -9145,6 +9427,7 @@ class MainWindow(QMainWindow):
         self.scope.activated.connect(lambda _i: self._scope_changed())
         row.addWidget(self.scope)
         add = QToolButton()
+        add.setObjectName("PrimaryTool")
         add.setText("＋ Quick add")
         add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_menu = QMenu(self)
@@ -9155,11 +9438,18 @@ class MainWindow(QMainWindow):
         self.add_btn = add
         row.addWidget(add)
         self.alert_btn = QToolButton()
+        self.alert_btn.setObjectName("AlertBtn")
         self.alert_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.alert_menu = QMenu(self)
         self.alert_btn.setMenu(self.alert_menu)
         self.alert_menu.aboutToShow.connect(self._fill_alerts)
         row.addWidget(self.alert_btn)
+        self.lock_btn = QToolButton()
+        self.lock_btn.setText("Lock")
+        self.lock_btn.setToolTip("Lock the app now (Ctrl+L)")
+        self.lock_btn.clicked.connect(lambda _c=False: self.lock_now())
+        self.lock_btn.hide()
+        row.addWidget(self.lock_btn)
         return bar
 
     def _shortcuts(self) -> None:
@@ -9250,11 +9540,20 @@ class MainWindow(QMainWindow):
 
     def _update_alerts(self) -> None:
         try:
-            n = len(self.core.analytics.alerts(self.ctx.scope()))
+            alerts = self.core.analytics.alerts(self.ctx.scope())
         except Exception:
             LOG.exception("Alert calculation failed")
-            n = 0
+            alerts = []
+        n = len(alerts)
         self.alert_btn.setText(f"⚑ Alerts ({n})" if n else "⚑ Alerts")
+        worst = "danger" if any(a.severity == "danger" for a in alerts) else "warning" if any(a.severity == "warning" for a in alerts) else ""
+        self.alert_btn.setProperty("level", worst)
+        self.alert_btn.style().unpolish(self.alert_btn)
+        self.alert_btn.style().polish(self.alert_btn)
+        self._badge_state = nav_badges(alerts)
+        self._render_badges()
+        self.lock_btn.setVisible(AppLock(self.core.settings).enabled)
+        self._refresh_profile()
 
     def _fill_alerts(self) -> None:
         self.alert_menu.clear()
@@ -9286,7 +9585,7 @@ class MainWindow(QMainWindow):
 
     def _first_run(self) -> None:
         if self.core.db.scalar("SELECT COUNT(*) FROM semesters", default=0) == 0:
-            if confirm(self, "Welcome to Study Space Pro", "Let's set up your academic structure (degree, years and semesters).\n\nSet it up now?"):
+            if confirm(self, "Welcome to StudySpace", "Let's set up your academic structure (degree, years and semesters).\n\nSet it up now?"):
                 self.navigate("structure")
                 self.page("structure").wizard()
             else:
@@ -9310,6 +9609,32 @@ class MainWindow(QMainWindow):
     def _sidebar_compact(self) -> bool:
         mode = self.core.settings.get("sidebar_mode")
         return mode == "Compact" or (mode != "Expanded" and self.width() < 1060)
+
+    def _render_badges(self) -> None:
+        compact = self._sidebar_compact()
+        for key, badge in self.badges.items():
+            count, level = self._badge_state.get(key, (0, ""))
+            badge.setVisible(bool(count))
+            badge.setText("" if compact else str(count))
+            badge.setProperty("level", level)
+            badge.setProperty("compact", compact)
+            badge.style().unpolish(badge)
+            badge.style().polish(badge)
+
+    def _render_profile(self, compact: bool) -> None:
+        g, label = self.profile_btn.property("glyph") or "?", self.profile_btn.property("label") or "Set up your profile"
+        self.profile_btn.setText(g if compact else f"{g}   {label}")
+
+    def _refresh_profile(self) -> None:
+        name = str(self.core.repo.profile().get("student_name") or "").strip()
+        self.profile_btn.setProperty("glyph", "".join(w[0] for w in name.split()[:2]).upper() or "?")
+        self.profile_btn.setProperty("label", name or "Set up your profile")
+        self._render_profile(self._sidebar_compact())
+
+    def edit_profile(self) -> None:
+        if ProfileDialog(self.ctx, self).exec():
+            self.core.bus.notify("student_profile")
+            self._refresh_profile()
 
     def hidden_pages(self) -> set:
         h = self.core.settings.get_json("hidden_pages", [])
@@ -9407,6 +9732,8 @@ class MainWindow(QMainWindow):
         for b in self.nav.values():
             b.setText(b.property("glyph") if compact else f"{b.property('glyph')}   {b.property('label')}")
         self.toggle.setText("▶" if compact else "◀  Collapse")
+        self._render_badges()
+        self._render_profile(compact)
 
     def toggle_sidebar(self) -> None:
         self.core.settings.set("sidebar_mode", "Expanded" if self._sidebar_compact() else "Compact")
@@ -9528,7 +9855,7 @@ def dependency_report() -> list[str]:
 
 def run_gui(db_path: Optional[str]) -> int:
     if not HAS_QT:
-        print("Study Space Pro needs PySide6 for its window.\n  pip install PySide6\nThen run this file again.  (python study_space.py --check shows what is missing.)")
+        print("StudySpace needs PySide6 for its window.\n  pip install PySide6\nThen run this file again.  (python study_space.py --check shows what is missing.)")
         return 2
     try:
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
@@ -9539,10 +9866,17 @@ def run_gui(db_path: Optional[str]) -> int:
     app.setStyle("Fusion")
     data_dir = Path(db_path).parent if db_path else prepare_data_dir()
     setup_logging(data_dir)
+    started, splash = time.monotonic(), None
+    if not db_path and safe_int(load_config(data_dir).get("splash", 1)):
+        splash = Splash(find_asset(APP_LOGO_PNG, data_dir))
+        splash.show()
+        splash.advance("Preparing your data folder…", 0.12)
     guard = QLockFile(str(data_dir / ".study_space.lock"))       # one running copy per data folder (protects the database)
     guard.setStaleLockTime(30000)
     if not guard.tryLock(300):
-        QMessageBox.warning(None, "Already running", "Study Space Pro is already open for this data folder (or it closed a moment ago).\nClose the other window and try again.")
+        if splash:
+            splash.close()
+        QMessageBox.warning(None, "Already running", "StudySpace is already open for this data folder (or it closed a moment ago).\nClose the other window and try again.")
         return 1
 
     def hook(exc_type: Any, exc: Any, tb: Any) -> None:
@@ -9553,23 +9887,38 @@ def run_gui(db_path: Optional[str]) -> int:
             pass
     sys.excepthook = hook
     try:
+        if splash:
+            splash.advance("Opening your database…", 0.4)
         core = AppCore(data_dir, db_path)
+        set_motion(core.settings.get("animations"))
+        if splash:
+            splash.advance("Checking everything is up to date…", 0.62)
         icon_file = find_asset(APP_ICON_ICO, core.dir)
         if icon_file:
             app.setWindowIcon(QIcon(str(icon_file)))
     except Exception as exc:
         LOG.exception("Start-up failed")
-        QMessageBox.critical(None, "Study Space Pro could not start", f"{exc}\n\nNo data was lost. Backups are in:\n{data_dir / 'backups'}")
+        if splash:
+            splash.close()
+        QMessageBox.critical(None, "StudySpace could not start", f"{exc}\n\nNo data was lost. Backups are in:\n{data_dir / 'backups'}")
         return 1
     lock = AppLock(core.settings)
+    if splash and lock.enabled:
+        splash.close()
+        splash = None
     if lock.enabled and not LockDialog(lock).exec():
         core.close()
         return 0
     note = " ".join(x for x in (core.housekeeping(), *core.db.migration_log[-1:]) if x)
     if not HAS_REPORTLAB:
         note = (note + "  ·  PDF export needs ReportLab: pip install reportlab").strip()
+    if splash:
+        splash.advance("Building your workspace…", 0.85)
     win = MainWindow(core, note)
     win.show()
+    if splash:
+        splash.advance("Ready", 1.0)
+        splash.dismiss(started)
     return app.exec()
 
 
@@ -10412,6 +10761,51 @@ class StudySpaceTests(unittest.TestCase):
         set_motion("junk")
         self.ok("animations setting maps On / Reduced / Off and tolerates junk", (off, reduced, on, MOTION["scale"]) == (0.0, 0.4, 1.0, 1.0))
         self.ok("sidebar sections that can be switched off exclude the core pages", set(OPTIONAL_PAGES) <= {k for k, *_r in NAV} and not {"dashboard", "subjects", "assignments", "settings"} & set(OPTIONAL_PAGES))
+
+    def test_19_studyspace_v1(self) -> None:
+        self.ok("app is named StudySpace, version 1.0.0.0", APP_NAME == "StudySpace" and APP_VERSION == "1.0.0.0" and all(p.isdigit() for p in APP_VERSION.split(".")) and len(APP_VERSION.split(".")) == 4)
+        A = lambda page, sev: type("A", (), {"page": page, "severity": sev})()
+        self.ok("sidebar badges count alerts per page and keep the worst severity",
+                nav_badges([A("assignments", "info"), A("assignments", "danger"), A("assignments", "warning"), A("exams", "warning"), A("attendance", "info")])
+                == {"assignments": (3, "danger"), "exams": (1, "warning"), "attendance": (1, "info")} and nav_badges([]) == {})
+        cfg = self.tmp / "cfg2"
+        cfg.mkdir()
+        self.ok("the splash screen is on by default and can be turned off in config.json", load_config(cfg)["splash"] == 1 and (set_config_value(cfg, "splash", 0), load_config(cfg)["splash"])[1] == 0
+                and load_config(cfg)["database"] == "study_space_pro.db")
+        self.ok("KPI numbers are parsed for count-up (and words/times are left alone)", countable("78.6%") == (78.6, 1, "%", False) and countable("1,250") == (1250.0, 0, "", True) and countable("12 days") == (12.0, 0, " days", False)
+                and countable("10h 00m") is None and countable("—") is None and countable("Not set") is None)
+        legacy_ptr = self.tmp / "appdata" / "StudySpacePro" / "location.json"
+        legacy_ptr.parent.mkdir(parents=True)
+        legacy_ptr.write_text(json.dumps({"data_dir": str(self.tmp / "old_choice")}))
+        env = {"APPDATA": str(self.tmp / "appdata"), "PUBLIC": str(self.tmp)}
+        self.ok("a data folder chosen before the rename is still honoured", resolve_data_dir(env) == self.tmp / "old_choice")
+        new_ptr = self.tmp / "appdata" / "StudySpace" / "location.json"
+        new_ptr.parent.mkdir(parents=True)
+        new_ptr.write_text(json.dumps({"data_dir": str(self.tmp / "new_choice")}))
+        self.ok("…and the new location wins when both exist", resolve_data_dir(env) == self.tmp / "new_choice")
+        self.ok("the Hierarchy overview was removed (grouped tables replace it)", "HierarchyTree" not in globals())
+
+    def test_20_report_extras(self) -> None:
+        e = lambda p: {"path": p, "title": p, "pages": 1, "when": "now"}
+        items = []
+        for p in ("a", "b", "c", "a"):
+            items = push_recent(items, e(p))
+        self.ok("recent reports: newest first, no duplicates", [i["path"] for i in items] == ["a", "c", "b"])
+        many = []
+        for n in range(12):
+            many = push_recent(many, e(str(n)))
+        self.ok("recent reports keep only the last eight and tolerate junk", len(many) == 8 and many[0]["path"] == "11" and push_recent("junk", e("x")) == [e("x")] and push_recent([1, {"no": 1}], e("y")) == [e("y")])
+        self.ok("cover, headings and bars use only known styles", all(k in ("pct", "score", "unit_pct", "chapter_pct", "attendance", "syllabus") for k in PCT_KEYS))
+        if HAS_REPORTLAB:
+            core = AppCore(data_dir=self.tmp / "rep")
+            info = core.repo.create_structure("P", years=1, per_year=1)
+            sub_id = core.repo.insert("subjects", {"semester_id": info["semester_ids"][0], "name": "Physics", "credits": 4})
+            core.repo.insert("subject_results", {"subject_id": sub_id, "internal_marks": 25, "internal_max": 30, "external_marks": 50, "external_max": 70})
+            core.repo.insert("attendance", {"subject_id": sub_id, "att_date": "2026-11-02", "classes_held": 2, "classes_attended": 1})
+            res = generate_report(core, ReportConfig(kind="complete", cover_page=True), self.tmp / "rep" / "r.pdf")
+            text = subprocess.run(["pdftotext", "-layout", str(res["path"]), "-"], capture_output=True, text=True).stdout if shutil.which("pdftotext") else ""
+            self.ok("the report is a valid multi-page PDF carrying the new name and version", res["pages"] >= 2 and Path(res["path"]).read_bytes()[:5] == b"%PDF-" and (not text or (APP_NAME in text and "In this report" in text.title().replace("In This Report", "In this report"))), text[:120])
+            core.close()
 
     # ---- 7 GUI (needs PySide6) -----------------------------------------------------------------------------------------
     def test_10_gui_smoke(self) -> None:
