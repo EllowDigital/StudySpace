@@ -58,11 +58,10 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 APP_NAME = "StudySpace"
-APP_VERSION = "1.1.0"                   # semantic version: MAJOR.MINOR.PATCH
-APP_BUILD = 1                           # increased for every new build
+APP_VERSION = "1.1.1"                   # semantic version: MAJOR.MINOR.PATCH
+APP_BUILD = 2                           # increased for every new build
 APP_RELEASE_DATE = "2026-12-06"
 APP_VERSION_FULL = f"{APP_VERSION} (build {APP_BUILD})"
-CHANGELOG_NAME = "StudySpace_Changelog.txt"
 DB_FILENAME = "study_space_pro.db"
 APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
            else Path(__file__).resolve().parent)
@@ -172,14 +171,6 @@ def system_animations_enabled() -> bool:
         except Exception:
             pass
     return True
-
-
-def find_changelog(data_dir: Optional[Path | str] = None) -> Optional[Path]:
-    """StudySpace_Changelog.txt beside the program, in the bundled resources, or in the data folder."""
-    for base in (APP_DIR, RESOURCE_DIR, Path(data_dir) if data_dir else None, DATA_DIR):
-        if base and (Path(base) / CHANGELOG_NAME).is_file():
-            return Path(base) / CHANGELOG_NAME
-    return None
 REQUIREMENTS = ("PySide6>=6.5", "reportlab>=4.0",
                 "uharfbuzz>=0.37  # optional: Hindi/Indic text shaping in PDFs")
 LOG = logging.getLogger("studyspace")
@@ -9187,28 +9178,6 @@ TIPS
   • Dates: type 26/11/2026, 26 Nov 2026, today, tomorrow or +3 — or press Pick. Empty means no date."""
 
 
-class ChangelogDialog(QDialog):
-    """What's new: shows StudySpace_Changelog.txt (beside the program, bundled, or in the data folder)."""
-
-    def __init__(self, parent: Any = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("What's new — changelog")
-        fit_dialog(self, 760, 620)
-        lay = QVBoxLayout(self)
-        found = find_changelog(getattr(getattr(parent, "core", None), "dir", None))
-        try:
-            text = found.read_text(encoding="utf-8") if found else ""
-        except OSError:
-            text = ""
-        box = QPlainTextEdit(text or f"{CHANGELOG_NAME} was not found next to the program.\n\n{APP_NAME} {APP_VERSION_FULL} — released {APP_RELEASE_DATE}.")
-        box.setReadOnly(True)
-        f = QFont("Consolas")
-        f.setStyleHint(QFont.StyleHint.Monospace)
-        box.setFont(f)
-        lay.addWidget(box, 1)
-        lay.addWidget(make_button("Close", self.accept, "Primary"))
-
-
 class HelpDialog(QDialog):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -9218,7 +9187,6 @@ class HelpDialog(QDialog):
         box = QPlainTextEdit(HELP_TEXT)
         box.setReadOnly(True)
         lay.addWidget(box, 1)
-        lay.addWidget(make_button("What's new (changelog)…", lambda: ChangelogDialog(self.parent()).exec()))
         lay.addWidget(make_button("Close", self.accept, "Primary"))
 
 
@@ -10028,7 +9996,7 @@ class MainWindow(QMainWindow):
         hidden = self.hidden_pages()
         out = [{"kind": "Go to", "title": label, "detail": "", "cmd": ("nav", key)} for key, label, *_r in NAV if key not in hidden and (q in label.casefold() or q in key)]
         out += [{"kind": "New", "title": label, "detail": "", "cmd": ("add", table)} for label, table in QUICK_ADD if q in f"new add {label}".casefold()]
-        for label, cmd in (("Back up now", ("backup",)), ("Lock the app", ("lock",)), ("Shortcuts & tips", ("help",)), ("What's new (changelog)", ("changelog",)), ("Collapse / expand the sidebar", ("sidebar",))):
+        for label, cmd in (("Back up now", ("backup",)), ("Lock the app", ("lock",)), ("Shortcuts & tips", ("help",)), ("Collapse / expand the sidebar", ("sidebar",))):
             if q in label.casefold():
                 out.append({"kind": "Action", "title": label, "detail": "", "cmd": cmd})
         return out[:12]
@@ -10046,8 +10014,6 @@ class MainWindow(QMainWindow):
             self.lock_now()
         elif kind == "help":
             HelpDialog(self).exec()
-        elif kind == "changelog":
-            ChangelogDialog(self).exec()
         elif kind == "sidebar":
             self.toggle_sidebar()
 
@@ -11075,10 +11041,6 @@ class StudySpaceTests(unittest.TestCase):
         self.ok("'follow system' animations are on wherever the system does not ask for less", (set_motion("System"), MOTION["scale"])[1] in (0.0, 1.0) and (set_motion("junk"), MOTION["scale"])[1] == 1.0)
         set_motion("On")
         self.ok("semantic versions parse and reject junk", semver_tuple("1.1.0") == (1, 1, 0) and semver_tuple("1.0.0.0") is None and semver_tuple("v1") is None and semver_tuple(APP_VERSION) >= (1, 1, 0))
-        log = find_changelog()
-        text = log.read_text(encoding="utf-8") if log else ""
-        self.ok("the changelog names the current version, build number and date" if log else "changelog check skipped (file not beside the program)",
-                not log or (f"[{APP_VERSION}] build {APP_BUILD}" in text and APP_RELEASE_DATE in text))
 
     # ---- 7 GUI (needs PySide6) -----------------------------------------------------------------------------------------
     def test_10_gui_smoke(self) -> None:

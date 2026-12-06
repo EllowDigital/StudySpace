@@ -12,6 +12,23 @@ History    : entries 3.3.0 and older were internal development builds made under
 ================================================================================
 
 
+[1.1.1] build 2 - 2026-12-06
+----------------------------
+Patch release: removes a feature that 1.1.0 added by mistake.
+
+Removed
+  - The in-app changelog viewer: the "What's new (changelog)..." button in the F1 help, the
+    Ctrl+K command "What's new", the ChangelogDialog window, and the code that searched for
+    StudySpace_Changelog.txt. The program no longer reads, needs or looks for that file.
+
+Changed
+  - StudySpace_Changelog.txt is a DEVELOPER record only (what was changed, in which build).
+    It does not have to be kept beside the program and is never shown to the user.
+  - The self-test no longer cross-checks the changelog file, so it runs the same in any
+    folder (one check fewer: 217).
+  - APP_VERSION 1.1.1, APP_BUILD 2.
+
+
 [1.1.0] build 1 - 2026-12-06
 ----------------------------
 Theme of this release: works well on every screen, from HD to 12K, and is easier to
