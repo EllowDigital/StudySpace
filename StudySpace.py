@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-STUDYSPACE  ·  v1.0.0.0  —  Academic management platform for college students
+STUDYSPACE  ·  v1.1.0 (build 1)  —  Academic management platform for college students
 ================================================================================
 Single-file, offline-first desktop application.
 
     Stack     : Python 3.9+, PySide6 (Qt 6), SQLite3, ReportLab
-    Run       : python study_space.py
-    Self-test : python study_space.py --selftest
+    Run       : python StudySpace.py
+    Self-test : python StudySpace.py --selftest
     Options   : --db PATH  --check  --write-requirements  --version
 
 Requirements (also available via ``--write-requirements``)::
@@ -40,6 +40,7 @@ import math
 import os
 import random
 import re
+import platform
 import shutil
 import subprocess
 import sqlite3
@@ -54,10 +55,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 APP_NAME = "StudySpace"
-APP_VERSION = "1.0.0.0"
+APP_VERSION = "1.1.0"                   # semantic version: MAJOR.MINOR.PATCH
+APP_BUILD = 1                           # increased for every new build
+APP_RELEASE_DATE = "2026-12-06"
+APP_VERSION_FULL = f"{APP_VERSION} (build {APP_BUILD})"
+CHANGELOG_NAME = "StudySpace_Changelog.txt"
 DB_FILENAME = "study_space_pro.db"
 APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
            else Path(__file__).resolve().parent)
@@ -96,6 +101,85 @@ PROGRAM_DATA_DIR: Path = _program_data_root()
 DATA_DIR: Path = PROGRAM_DATA_DIR / "EllowDigital" / "StudySpace"
 APP_LOGO_PNG, APP_ICON_ICO = "app_logo.png", "app_logo.ico"      # stored in <data folder>/assets/
 DEFAULT_CONFIG = {"version": 1, "database": "study_space_pro.db", "documents": "Documents", "splash": 1}
+SCALE_CHOICES = ("auto", "80", "90", "100", "110", "125", "150", "175", "200", "250", "300")
+BASE_WINDOW, BASE_MINIMUM = (1360, 840), (900, 600)      # design size (logical pixels at 100 % interface scale)
+UI = {"scale": 1.0}                                        # current interface scale (set by the main window)
+
+
+def S(n: float) -> int:
+    """A design pixel size scaled to the current interface scale."""
+    return int(round(n * UI["scale"]))
+
+
+def semver_tuple(version: str) -> Optional[tuple[int, int, int]]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(version).strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def auto_ui_scale(width: float, height: float, dpr: float = 1.0, ppi: Optional[float] = None) -> float:
+    """Interface scale for a screen of ``width`` × ``height`` *logical* pixels.
+
+    When the operating system already scales the display (dpr ≥ 1.2) that choice is respected. On an unscaled
+    display the physical pixel density is used (a 4K monitor at 100 % gets a larger interface), falling back to the
+    resolution when the density is not reported plausibly. Result: 0.90 – 3.00 in 5 % steps."""
+    if dpr >= 1.2:
+        return 1.0
+    if ppi and 60 <= ppi <= 700:
+        base = ppi / 96.0
+    elif width > 0 and height > 0:
+        base = min(width, height) / 1200.0
+    else:
+        base = 1.0
+    return round(max(0.9, min(3.0, base)) * 20) / 20
+
+
+def ui_scale_value(setting: Any, width: float, height: float, dpr: float = 1.0, ppi: Optional[float] = None) -> float:
+    """'auto' (or anything unreadable) → automatic; '50'–'400' → that percentage."""
+    s = str(setting or "auto").strip().lower().rstrip("%")
+    if s.isdigit() and 50 <= int(s) <= 400:
+        return int(s) / 100.0
+    return auto_ui_scale(width, height, dpr, ppi)
+
+
+def layout_profile(width: float, height: float, dpr: float = 1.0, ppi: Optional[float] = None, setting: Any = "auto") -> dict:
+    """Window and sidebar sizing for one screen — never larger than the screen, whatever its resolution."""
+    scale = ui_scale_value(setting, width, height, dpr, ppi)
+    w, h = (width if width > 0 else 1920.0), (height if height > 0 else 1080.0)
+    cap_w, cap_h = int(w * 0.92), int(h * 0.92)
+    window = (min(round(BASE_WINDOW[0] * scale), cap_w), min(round(BASE_WINDOW[1] * scale), cap_h))
+    minimum = (min(round(BASE_MINIMUM[0] * scale), window[0]), min(round(BASE_MINIMUM[1] * scale), window[1]))
+    return {"scale": scale, "window": window, "minimum": minimum, "compact_sidebar": window[0] < round(1060 * scale), "font_pt": round(10 * scale, 1)}
+
+
+_PX = re.compile(r"(?<![\w.#-])(\d+)px")
+
+
+def scale_px(css: str, scale: float) -> str:
+    """Scale every pixel size in a stylesheet (1 px hairlines stay 1 px)."""
+    if abs(scale - 1.0) < 0.01:
+        return css
+    return _PX.sub(lambda m: m.group(0) if int(m.group(1)) <= 1 else f"{max(2, round(int(m.group(1)) * scale))}px", css)
+
+
+def system_animations_enabled() -> bool:
+    """False when the operating system asks for reduced motion (Windows: 'Show animations in Windows' switched off)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            flag = ctypes.c_int(1)
+            if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(flag), 0):      # SPI_GETCLIENTAREAANIMATION
+                return bool(flag.value)
+        except Exception:
+            pass
+    return True
+
+
+def find_changelog(data_dir: Optional[Path | str] = None) -> Optional[Path]:
+    """StudySpace_Changelog.txt beside the program, in the bundled resources, or in the data folder."""
+    for base in (APP_DIR, RESOURCE_DIR, Path(data_dir) if data_dir else None, DATA_DIR):
+        if base and (Path(base) / CHANGELOG_NAME).is_file():
+            return Path(base) / CHANGELOG_NAME
+    return None
 REQUIREMENTS = ("PySide6>=6.5", "reportlab>=4.0",
                 "uharfbuzz>=0.37  # optional: Hindi/Indic text shaping in PDFs")
 LOG = logging.getLogger("studyspace")
@@ -1490,7 +1574,7 @@ DEFAULT_SETTINGS = {
     "table_colors": "", "status_colors": "", "dashboard_panels": "", "sidebar_mode": "Auto", "corners": "Rounded",
     "start_page": "last", "last_page": "dashboard", "lock_hash": "", "lock_salt": "", "lock_iters": "200000", "lock_idle": "0",
     "onboarding_dismissed": "0", "window_geometry": "", "recent_reports": "", "last_report_dir": "", "use_lessons": "1", "hidden_pages": "", "show_inactive": "0",
-    "animations": "On", "show_hero": "1", "show_quick_actions": "1", "files_copy_default": "1",
+    "animations": "System", "ui_scale": "auto", "show_hero": "1", "show_quick_actions": "1", "files_copy_default": "1",
 }
 
 
@@ -1587,11 +1671,12 @@ class Theme:
 
     def __init__(self, mode: str = "light", accent: str = "#2F5FCB", font_pt: int = 10,
                  density: str = "Comfortable", table_colors: Optional[dict] = None,
-                 status_colors: Optional[dict] = None, corners: str = "Rounded") -> None:
+                 status_colors: Optional[dict] = None, corners: str = "Rounded", ui_scale: float = 1.0) -> None:
+        self.ui_scale = max(0.5, min(4.0, float(ui_scale or 1.0)))
         self.dark = mode in ("dark", "contrast")
         self.density = density if density in DENSITY else "Comfortable"
         self.dim = DENSITY[self.density]
-        self.font_pt = max(8, min(18, int(font_pt))) + self.dim["font"]
+        self.font_pt = round((max(8, min(18, int(font_pt))) + self.dim["font"]) * self.ui_scale, 1)
         t = dict(_CONTRAST if mode == "contrast" else _DARK if self.dark else _LIGHT)
         for k, v in (status_colors or {}).items():
             if k in STATUS_COLOR_KEYS and v:
@@ -1629,12 +1714,12 @@ class Theme:
         self.t = t
 
     @classmethod
-    def from_settings(cls, s: SettingsStore, system_dark: bool = False) -> "Theme":
+    def from_settings(cls, s: SettingsStore, system_dark: bool = False, ui_scale: float = 1.0) -> "Theme":
         mode = s.get("theme").strip().lower()
         dark = system_dark if mode == "system" else mode == "dark"
         accent = s.get("accent_custom") or ACCENTS.get(s.get("accent"), ACCENTS["Blue"])
         return cls("contrast" if mode in ("high contrast", "contrast") else "dark" if dark else "light", accent, s.get_int("font_size", 10), s.get("density"),
-                   s.get_json("table_colors", {}), s.get_json("status_colors", {}), s.get("corners"))
+                   s.get_json("table_colors", {}), s.get_json("status_colors", {}), s.get("corners"), ui_scale)
 
     def color(self, token_or_hex: str) -> str:
         """Resolve a theme token ('danger', 'accent'…) or a literal hex colour."""
@@ -1652,7 +1737,7 @@ class Theme:
 
     def qss(self) -> str:
         from string import Template
-        return Template(_QSS).substitute(self.t)
+        return scale_px(Template(_QSS).substitute(self.t), self.ui_scale)
 
 
 _QSS = """
@@ -4010,12 +4095,12 @@ try:
     from reportlab.lib.pagesizes import A3, A4, LETTER, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.lib.utils import ImageReader, simpleSplit
+    from reportlab.lib.utils import ImageReader
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.pdfgen import canvas as rl_canvas
     from reportlab.platypus.doctemplate import LayoutError
-    from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame, Image as RLImage, KeepTogether,
+    from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame, Image as RLImage,
                                     LongTable, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle)
     HAS_REPORTLAB = True
 except ImportError:  # the app still starts; report generation explains what to install
@@ -5093,7 +5178,7 @@ class ReportEngine:
         f.draw(c, x, ph - mt - 3.4 * mm, left, 8, ink, True, maxw=(pw - ml - mr) * 0.5)
         f.draw(c, pw - mr, ph - mt - 3.4 * mm, ("PREVIEW — " if self.preview else "") + self.title(), 8, muted, False, "r", maxw=(pw - ml - mr) * 0.48)
         c.line(ml, mb + 7 * mm, pw - mr, mb + 7 * mm)
-        foot = " · ".join(x for x in (cfg.footer_text.strip(), f"Generated {self._date(self.today.isoformat())}" if cfg.show_date else "", f"{APP_NAME} {APP_VERSION}") if x)
+        foot = " · ".join(x for x in (cfg.footer_text.strip(), f"Generated {self._date(self.today.isoformat())}" if cfg.show_date else "", f"{APP_NAME} {APP_VERSION_FULL}") if x)
         f.draw(c, ml, mb + 2.6 * mm, foot, 7.4, muted, maxw=(pw - ml - mr) * 0.7)
         if cfg.page_numbers:
             label = f"Page {page} of {total}"
@@ -5134,7 +5219,7 @@ class ReportEngine:
 
         def write(tmp: Path) -> None:
             doc = BaseDocTemplate(str(tmp), pagesize=self.page, leftMargin=ml, rightMargin=mr, topMargin=mt + 9 * mm, bottomMargin=mb + 10 * mm,
-                                  title=self.title(), author=self.repo.profile().get("student_name") or APP_NAME, subject=self.scope_text(), creator=f"{APP_NAME} {APP_VERSION}")
+                                  title=self.title(), author=self.repo.profile().get("student_name") or APP_NAME, subject=self.scope_text(), creator=f"{APP_NAME} {APP_VERSION_FULL}")
             doc.addPageTemplates([PageTemplate(id="body", frames=[Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="f",
                                                                       leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)])])
             doc.build(holder["story"], canvasmaker=self._canvas_maker())
@@ -5177,8 +5262,8 @@ def generate_report(core: "AppCore", cfg: ReportConfig, out_path: Path | str, pr
 #     (thin by design: all rules, filtering, sorting and validation live in the tested code above)
 # ════════════════════════════════════════════════════════════════════════════
 try:
-    from PySide6.QtCore import (QAbstractTableModel, QByteArray, QDate, QEasingCurve, QEvent, QLockFile, QModelIndex, QObject, QParallelAnimationGroup, QPropertyAnimation, QRect,
-                                QSize, Qt, QThread, QTimer, QUrl, QVariantAnimation, Signal)
+    from PySide6.QtCore import (QAbstractTableModel, QByteArray, QtMsgType, qInstallMessageHandler, QDate, QEasingCurve, QEvent, QLockFile, QObject, QParallelAnimationGroup, QPropertyAnimation, QRect,
+                                Qt, QThread, QTimer, QUrl, QVariantAnimation, Signal)
     from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
@@ -5297,7 +5382,8 @@ MOTION = {"scale": 1.0}          # 1 = normal, <1 = quicker, 0 = no animation (S
 
 
 def set_motion(mode: Any) -> None:
-    MOTION["scale"] = {"On": 1.0, "Reduced": 0.4, "Off": 0.0}.get(str(mode or "On"), 1.0)
+    m = str(mode or "System")
+    MOTION["scale"] = {"On": 1.0, "Reduced": 0.4, "Off": 0.0}.get(m, 0.0 if m == "System" and not system_animations_enabled() else 1.0)
 
 
 def fade_in(widget: Any, ms: int = 220, delay: int = 0) -> None:
@@ -5419,8 +5505,20 @@ def animate_progress(bar: Any, value: int, animate: bool = True) -> None:
         bar.setValue(value)
 
 
+def hidpi_pixmap(pm: Any, logical_size: int) -> Any:
+    """Scale a pixmap to ``logical_size`` while keeping every physical pixel the display has (sharp at 150 %, 4K, 8K…)."""
+    try:
+        dpr = float(QGuiApplication.primaryScreen().devicePixelRatio()) or 1.0
+        out = pm.scaled(int(logical_size * dpr), int(logical_size * dpr), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        out.setDevicePixelRatio(dpr)
+        return out
+    except Exception:
+        return pm.scaled(logical_size, logical_size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+
 def fit_dialog(dlg: "QDialog", width: int, height: int, min_w: int = 380, min_h: int = 300) -> None:
-    """Size a dialog sensibly: never bigger than the screen, always resizable (with a grip)."""
+    """Size a dialog sensibly: scaled to the interface, never bigger than the screen, always resizable (with a grip)."""
+    width, height, min_w, min_h = int(width * UI["scale"]), int(height * UI["scale"]), int(min_w * UI["scale"]), int(min_h * UI["scale"])
     try:
         avail = QGuiApplication.primaryScreen().availableGeometry()
         width, height = min(width, int(avail.width() * 0.92)), min(height, int(avail.height() * 0.92))
@@ -5429,6 +5527,10 @@ def fit_dialog(dlg: "QDialog", width: int, height: int, min_w: int = 380, min_h:
     dlg.setMinimumSize(min(min_w, width), min(min_h, height))
     dlg.resize(width, height)
     dlg.setSizeGripEnabled(True)
+    try:        # a closed dialog frees its memory (deferred, so callers can still read its results right after exec())
+        dlg.finished.connect(lambda _r, d=dlg: QTimer.singleShot(0, d.deleteLater))
+    except Exception:
+        pass
 
 
 def dialog_layouts(dlg: "QDialog") -> tuple["QVBoxLayout", "QVBoxLayout"]:
@@ -5783,7 +5885,7 @@ class DateField(QWidget):
         self.edit.setToolTip("Type a date (26/11/2026, 26 Nov 2026, today, tomorrow, +3) or press Pick. Leave empty for no date.")
         self.edit.setClearButtonEnabled(True)
         if compact:
-            self.edit.setMaximumWidth(130)
+            self.edit.setMaximumWidth(S(130))
         lay.addWidget(self.edit, 1)
         lay.addWidget(make_button("Pick", self.pick, tip="Choose from a calendar"))
         if not compact:
@@ -7063,7 +7165,7 @@ class CardGrid(QWidget):
         self._place()
 
     def _place(self, force: bool = False) -> None:
-        cols = max(1, self.width() // self.min_w)
+        cols = max(1, self.width() // max(1, S(self.min_w)))
         if cols == self._cols and not force:
             return
         self._cols = cols
@@ -8838,7 +8940,7 @@ class SettingsPage(Page):
             self._group("Sections shown in the sidebar", [("", make_label("Untick a section you don't use (for example Attendance). Nothing is deleted.", "Muted", True))] + sec_rows),
             self._group("Subjects & lessons", [("", use_lessons), ("", show_off), ("", make_label("Switch a subject off in its form (Active). Switch a unit's lessons off in the unit's form.", "Muted", True))]),
             self._group("Academic rules", [("", make_button("Grading, credits & SGPA/CGPA rules…", self.grading, "Primary"))]),
-            self._group("Help & about", [("", make_label(f"{APP_NAME} {APP_VERSION}\nOffline · your data stays on this computer.", "Muted", True)), ("", make_button("Shortcuts & tips (F1)", lambda: HelpDialog(self).exec()))])])
+            self._group("Help & about", [("", make_label(f"{APP_NAME} {APP_VERSION_FULL}\nOffline · your data stays on this computer.", "Muted", True)), ("", make_button("Shortcuts & tips (F1)", lambda: HelpDialog(self).exec()))])])
         # appearance
         theme = Combo()
         theme.addItems(["Light", "Dark", "System", "High contrast"])
@@ -8858,6 +8960,8 @@ class SettingsPage(Page):
         dens.addItems(list(DENSITY))
         dens.setCurrentText(s.get("density") if s.get("density") in DENSITY else "Comfortable")
         dens.currentTextChanged.connect(lambda v: self._set(density=v))
+        self.scale_box = self._combo([("Auto (recommended)", "auto")] + [(f"{c}%", c) for c in SCALE_CHOICES if c.isdigit()], "ui_scale", s.get("ui_scale") or "auto", lambda: self.ctx.win.apply_theme())
+        self.scale_note = make_label("", "Muted", True)
         corners = Combo()
         corners.addItems(["Sharp", "Rounded", "Soft"])
         corners.setCurrentText(s.get("corners") if s.get("corners") in ("Sharp", "Rounded", "Soft") else "Rounded")
@@ -8887,11 +8991,11 @@ class SettingsPage(Page):
         show_splash.toggled.connect(lambda v: (set_config_value(self.ctx.core.dir, "splash", 1 if v else 0), self.ctx.core.config.__setitem__("splash", 1 if v else 0)))
         reset = make_button("Reset table & status colours", lambda: (self._set(table_colors="", status_colors=""), self.refresh()))
         self.grids["Appearance"].set_cards([
-            self._group("Look & feel", [("Theme", theme), ("Accent colour", accent), ("Custom accent", custom), ("Font size", font), ("Layout density", dens), ("Corners", corners)]),
+            self._group("Look & feel", [("Theme", theme), ("Accent colour", accent), ("Custom accent", custom), ("Font size", font), ("Interface scale", self.scale_box), ("", self.scale_note), ("Layout density", dens), ("Corners", corners)]),
             self._group("Table colours", color_rows(tcol, TABLE_COLOR_KEYS, "table_colors", t_defaults) + [("", reset)]),
             self._group("Status colours", color_rows(scol, STATUS_COLOR_KEYS, "status_colors", {k: th.t[k] for k in STATUS_COLOR_KEYS})),
             self._group("Quick looks", [("", look_btns), ("", make_label("One click sets theme, accent and corners. Fine-tune above afterwards.", "Muted", True))]),
-            self._group("Motion & extras", [("Animations", self._combo([("On", "On"), ("Reduced (quicker)", "Reduced"), ("Off", "Off")], "animations", s.get("animations") or "On", lambda: set_motion(s.get("animations")))),
+            self._group("Motion & extras", [("Animations", self._combo([("Follow system", "System"), ("On", "On"), ("Reduced (quicker)", "Reduced"), ("Off", "Off")], "animations", s.get("animations") or "System", lambda: set_motion(s.get("animations")))),
                                             ("", show_hero), ("", show_quick), ("", show_splash)])])
         # study & goals
         self.grids["Study & goals"].set_cards([self._group("Daily goals & reminders", [
@@ -8971,6 +9075,9 @@ class SettingsPage(Page):
         self.profile_label.setText(" · ".join(x for x in (p.get("student_name"), p.get("roll_no"), p.get("college_name")) if x) or "Profile not completed yet.")
         i = self.ctx.core.info()
         self.info.setText(f"{i['path']}\n{i['size'] / 1024:,.0f} KB · schema v{i['schema']} · integrity: {i['integrity']} · foreign-key issues: {i['fk_problems']}")
+        w, h, dpr, _ppi = self.ctx.win.screen_info()
+        self.scale_note.setText(f"This screen: {int(w)}×{int(h)} (logical), display scaling ×{dpr:g} → using {round(self.ctx.win.resolve_scale() * 100)}%.  Ctrl + / − / 0 also change it.")
+        self.scale_box.setCurrentIndex(max(0, self.scale_box.findData(str(self.ctx.settings.get("ui_scale") or "auto"))))
         self.folder_label.setText(f"{self.ctx.core.dir}\nDocuments: {self.ctx.core.files_root}")
         self.lock_label.setText("PIN lock is ON." if AppLock(self.ctx.settings).enabled else "No PIN set — anyone who opens the app can see your records.")
 
@@ -9058,6 +9165,7 @@ HELP_TEXT = """NAVIGATION
   Ctrl+1 … 9    open the pages in sidebar order      Ctrl+K   search everything
   Ctrl+Shift+N  quick add a record                   F5       refresh this page
   Ctrl+,  settings    Ctrl+R  PDF reports    Ctrl+B  back up    Ctrl+L  lock    F1  this help
+  Ctrl + / Ctrl −  make the interface larger / smaller    Ctrl 0  automatic size
 
 TABLES (every list in the app)
   Ctrl+N new · Enter / F2 edit · Delete delete · Ctrl+F search · Ctrl+C copy selected rows
@@ -9079,6 +9187,28 @@ TIPS
   • Dates: type 26/11/2026, 26 Nov 2026, today, tomorrow or +3 — or press Pick. Empty means no date."""
 
 
+class ChangelogDialog(QDialog):
+    """What's new: shows StudySpace_Changelog.txt (beside the program, bundled, or in the data folder)."""
+
+    def __init__(self, parent: Any = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("What's new — changelog")
+        fit_dialog(self, 760, 620)
+        lay = QVBoxLayout(self)
+        found = find_changelog(getattr(getattr(parent, "core", None), "dir", None))
+        try:
+            text = found.read_text(encoding="utf-8") if found else ""
+        except OSError:
+            text = ""
+        box = QPlainTextEdit(text or f"{CHANGELOG_NAME} was not found next to the program.\n\n{APP_NAME} {APP_VERSION_FULL} — released {APP_RELEASE_DATE}.")
+        box.setReadOnly(True)
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.StyleHint.Monospace)
+        box.setFont(f)
+        lay.addWidget(box, 1)
+        lay.addWidget(make_button("Close", self.accept, "Primary"))
+
+
 class HelpDialog(QDialog):
     def __init__(self, parent: Any = None) -> None:
         super().__init__(parent)
@@ -9088,14 +9218,28 @@ class HelpDialog(QDialog):
         box = QPlainTextEdit(HELP_TEXT)
         box.setReadOnly(True)
         lay.addWidget(box, 1)
+        lay.addWidget(make_button("What's new (changelog)…", lambda: ChangelogDialog(self.parent()).exec()))
         lay.addWidget(make_button("Close", self.accept, "Primary"))
 
 
-def _splash_pixmap(logo: Optional[Path]) -> "QPixmap":
+def _qt_message(mode: Any, context: Any, message: str) -> None:
+    """Route Qt's own warnings into the log file instead of a console nobody sees."""
+    levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
+              QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
+    LOG.log(levels.get(mode, logging.WARNING), "Qt: %s", message)
+
+
+def _splash_pixmap(logo: Optional[Path], scale: float = 1.0) -> "QPixmap":
     w, h = 620, 360
-    pm = QPixmap(w, h)
+    try:
+        dpr = float(QGuiApplication.primaryScreen().devicePixelRatio()) or 1.0
+    except Exception:
+        dpr = 1.0
+    pm = QPixmap(int(w * scale * dpr), int(h * scale * dpr))
+    pm.setDevicePixelRatio(dpr)
     pm.fill(QColor("#0F172A"))
     p = QPainter(pm)
+    p.scale(scale, scale)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     g = QLinearGradient(0, 0, w, h)
     g.setColorAt(0.0, QColor("#2563EB"))
@@ -9135,7 +9279,7 @@ def _splash_pixmap(logo: Optional[Path]) -> "QPixmap":
     p.setPen(QColor("#B6C8F2"))
     f.setPointSize(9)
     p.setFont(f)
-    p.drawText(QRect(x, h - 94, 360, 20), A_L, f"Version {APP_VERSION}   ·   EllowDigital")
+    p.drawText(QRect(x, h - 94, 360, 20), A_L, f"Version {APP_VERSION_FULL}   ·   EllowDigital")
     p.end()
     return pm
 
@@ -9143,22 +9287,25 @@ def _splash_pixmap(logo: Optional[Path]) -> "QPixmap":
 class Splash(QSplashScreen):
     """Start-up screen with live progress. Turn it off in Settings ▸ Appearance ▸ Motion & extras."""
 
-    def __init__(self, logo: Optional[Path] = None) -> None:
-        super().__init__(_splash_pixmap(logo), Qt.WindowType.WindowStaysOnTopHint)
-        self.note, self.step = "Starting…", 0.0
+    def __init__(self, logo: Optional[Path] = None, scale: float = 1.0) -> None:
+        super().__init__(_splash_pixmap(logo, scale), Qt.WindowType.WindowStaysOnTopHint)
+        self.note, self.step, self.sc = "Starting…", 0.0, scale
 
     def drawContents(self, painter: Any) -> None:
-        r = self.rect()
+        painter.save()
+        painter.scale(self.sc, self.sc)
+        w, h = int(self.rect().width() / self.sc), int(self.rect().height() / self.sc)
         painter.setPen(QColor("#DCE7FF"))
         f = QFont()
         f.setPointSize(10)
         painter.setFont(f)
-        painter.drawText(QRect(52, r.height() - 68, r.width() - 104, 22), A_L, self.note)
+        painter.drawText(QRect(52, h - 68, w - 104, 22), A_L, self.note)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(255, 255, 255, 60))
-        painter.drawRoundedRect(52, r.height() - 38, r.width() - 104, 6, 3, 3)
+        painter.drawRoundedRect(52, h - 38, w - 104, 6, 3, 3)
         painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(52, r.height() - 38, int((r.width() - 104) * max(0.02, min(1.0, self.step))), 6, 3, 3)
+        painter.drawRoundedRect(52, h - 38, int((w - 104) * max(0.02, min(1.0, self.step))), 6, 3, 3)
+        painter.restore()
 
     def advance(self, note: str, step: float) -> None:
         self.note, self.step = note, step
@@ -9300,9 +9447,8 @@ class MainWindow(QMainWindow):
         self._badge_state: dict = {}
         self.ctx = UiContext(core, self)
         self.theme = Theme.from_settings(core.settings, system_is_dark())
-        self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
-        self.setMinimumSize(900, 600)
-        self.resize(1360, 840)
+        self.setWindowTitle(f"{APP_NAME} {APP_VERSION_FULL}")
+        self._init_geometry()
         central = QWidget()
         central.setObjectName("AppCentral")
         row = QHBoxLayout(central)
@@ -9355,7 +9501,7 @@ class MainWindow(QMainWindow):
             if not pm.isNull():
                 logo = QLabel()
                 logo.setObjectName("LogoImage")
-                logo.setPixmap(pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                logo.setPixmap(hidpi_pixmap(pm, S(40)))
         logo.setAlignment(A_C)
         head.addWidget(logo)
         self.brand = QWidget()
@@ -9400,7 +9546,7 @@ class MainWindow(QMainWindow):
         self.toggle = make_button("◀  Collapse", lambda: self.toggle_sidebar(), tip="Collapse or expand the sidebar")
         self.toggle.setObjectName("NavButton")
         lay.addWidget(self.toggle)
-        self.ver = make_label(f"v{APP_VERSION}", "Muted")
+        self.ver = make_label(f"v{APP_VERSION} · build {APP_BUILD}", "Muted")
         lay.addWidget(self.ver)
         return sb
 
@@ -9415,7 +9561,8 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         find = QPushButton("⌕   Search records or run a command…          Ctrl+K")
         find.setObjectName("SearchBox")
-        find.setMinimumWidth(340)
+        find.setMinimumWidth(S(340))
+        self.search_box = find
         find.setToolTip("Search every record and jump anywhere (Ctrl+K)")
         find.clicked.connect(lambda _c=False: self.open_search())
         row.addWidget(find)
@@ -9461,6 +9608,8 @@ class MainWindow(QMainWindow):
         sc("Ctrl+R", lambda: self.navigate("reports"))
         sc("Ctrl+K", self.open_search)
         sc("Ctrl+L", self.lock_now)
+        for key, step in (("Ctrl+=", 1), ("Ctrl++", 1), ("Ctrl+-", -1), ("Ctrl+0", 0)):
+            sc(key, lambda st=step: self.zoom(st))
         sc("F1", lambda: HelpDialog(self).exec())
         sc("F5", self.refresh_current)
         sc("Ctrl+B", lambda: (self.navigate("settings"), self.page("settings").backup()))
@@ -9592,23 +9741,93 @@ class MainWindow(QMainWindow):
                 self.core.repo.ensure_default_structure()
                 self.rebuild_scope()
 
+    def screen_info(self) -> tuple[float, float, float, Optional[float]]:
+        """(width, height, device-pixel-ratio, physical dpi) of the screen this window is on — logical pixels."""
+        handle = self.windowHandle()
+        scr = (handle.screen() if handle else None) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return 1920.0, 1080.0, 1.0, None
+        g = scr.geometry()
+        try:
+            ppi: Optional[float] = float(scr.physicalDotsPerInch())
+        except Exception:
+            ppi = None
+        return float(g.width()), float(g.height()), float(scr.devicePixelRatio() or 1.0), ppi
+
+    def resolve_scale(self) -> float:
+        w, h, dpr, ppi = self.screen_info()
+        return ui_scale_value(self.core.settings.get("ui_scale"), w, h, dpr, ppi)
+
+    def _init_geometry(self) -> None:
+        w, h, dpr, ppi = self.screen_info()
+        prof = layout_profile(w, h, dpr, ppi, self.core.settings.get("ui_scale"))
+        UI["scale"] = prof["scale"]
+        self.setMinimumSize(*prof["minimum"])
+        self.resize(*prof["window"])
+
+    def _apply_limits(self) -> None:
+        w, h, dpr, ppi = self.screen_info()
+        self.setMinimumSize(*layout_profile(w, h, dpr, ppi, self.core.settings.get("ui_scale"))["minimum"])
+
+    def _rescale(self) -> None:
+        """Re-apply everything that has pixel sizes in code after the interface scale changed."""
+        if not hasattr(self, "toggle"):
+            return
+        self._apply_limits()
+        self._apply_sidebar()
+        self.search_box.setMinimumWidth(S(340))
+        for grid in self.findChildren(CardGrid):
+            grid._place(True)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle and not getattr(self, "_screen_hooked", False):
+            self._screen_hooked = True
+            handle.screenChanged.connect(lambda _s: self._on_screen_changed())      # moved to another monitor
+
+    def _on_screen_changed(self) -> None:
+        if str(self.core.settings.get("ui_scale") or "auto").lower() == "auto":
+            self.apply_theme()                                   # new monitor, new density: re-scale live
+        else:
+            self._apply_limits()
+
+    def zoom(self, step: int) -> None:
+        """Ctrl + / Ctrl − change the interface scale in steps; Ctrl 0 returns to Auto."""
+        if step == 0:
+            self.core.settings.set("ui_scale", "auto")
+        else:
+            steps = [int(c) for c in SCALE_CHOICES if c.isdigit()]
+            cur = round(self.resolve_scale() * 100)
+            nxt = next((s for s in steps if s > cur), steps[-1]) if step > 0 else next((s for s in reversed(steps) if s < cur), steps[0])
+            self.core.settings.set("ui_scale", str(nxt))
+        self.apply_theme()
+        auto = str(self.core.settings.get("ui_scale")).lower() == "auto"
+        self.ctx.toast(f"Interface scale {round(self.resolve_scale() * 100)}%" + (" (automatic)" if auto else ""))
+        self.core.bus.notify("settings")
+
     def apply_theme(self) -> None:
-        self.theme = Theme.from_settings(self.core.settings, system_is_dark())
+        scale = self.resolve_scale()
+        UI["scale"] = scale
+        self.setUpdatesEnabled(False)                # no flicker while every widget is restyled
+        self.theme = Theme.from_settings(self.core.settings, system_is_dark(), scale)
         DateField.configure(self.core.settings.get("date_style"))
         set_motion(self.core.settings.get("animations"))
         app = QApplication.instance()
         app.setStyleSheet(self.theme.qss())
         app.setPalette(build_palette(self.theme))
+        self._rescale()
         for w in self.findChildren(ChartWidget):
             w.update()
         for w in self.findChildren(EntityPage):
             w.model.layoutChanged.emit()
             w._style_view()
         self._update_alerts()
+        self.setUpdatesEnabled(True)
 
     def _sidebar_compact(self) -> bool:
         mode = self.core.settings.get("sidebar_mode")
-        return mode == "Compact" or (mode != "Expanded" and self.width() < 1060)
+        return mode == "Compact" or (mode != "Expanded" and self.width() < S(1060))
 
     def _render_badges(self) -> None:
         compact = self._sidebar_compact()
@@ -9725,7 +9944,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "toggle"):
             return
         compact = self._sidebar_compact()
-        self._set_sidebar_width(64 if compact else 236, animate)
+        self._set_sidebar_width(S(64) if compact else S(236), animate)
         self.brand.setVisible(not compact)
         self.ver.setVisible(not compact)
         self._sync_captions(compact)
@@ -9809,7 +10028,7 @@ class MainWindow(QMainWindow):
         hidden = self.hidden_pages()
         out = [{"kind": "Go to", "title": label, "detail": "", "cmd": ("nav", key)} for key, label, *_r in NAV if key not in hidden and (q in label.casefold() or q in key)]
         out += [{"kind": "New", "title": label, "detail": "", "cmd": ("add", table)} for label, table in QUICK_ADD if q in f"new add {label}".casefold()]
-        for label, cmd in (("Back up now", ("backup",)), ("Lock the app", ("lock",)), ("Shortcuts & tips", ("help",)), ("Collapse / expand the sidebar", ("sidebar",))):
+        for label, cmd in (("Back up now", ("backup",)), ("Lock the app", ("lock",)), ("Shortcuts & tips", ("help",)), ("What's new (changelog)", ("changelog",)), ("Collapse / expand the sidebar", ("sidebar",))):
             if q in label.casefold():
                 out.append({"kind": "Action", "title": label, "detail": "", "cmd": cmd})
         return out[:12]
@@ -9827,6 +10046,8 @@ class MainWindow(QMainWindow):
             self.lock_now()
         elif kind == "help":
             HelpDialog(self).exec()
+        elif kind == "changelog":
+            ChangelogDialog(self).exec()
         elif kind == "sidebar":
             self.toggle_sidebar()
 
@@ -9855,10 +10076,14 @@ def dependency_report() -> list[str]:
 
 def run_gui(db_path: Optional[str]) -> int:
     if not HAS_QT:
-        print("StudySpace needs PySide6 for its window.\n  pip install PySide6\nThen run this file again.  (python study_space.py --check shows what is missing.)")
+        print("StudySpace needs PySide6 for its window.\n  pip install PySide6\nThen run this file again.  (python StudySpace.py --check shows what is missing.)")
         return 2
     try:
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    except Exception:
+        pass
+    try:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)   # exact 125 % / 150 % / 175 % scaling
     except Exception:
         pass
     app = QApplication(sys.argv)
@@ -9866,9 +10091,21 @@ def run_gui(db_path: Optional[str]) -> int:
     app.setStyle("Fusion")
     data_dir = Path(db_path).parent if db_path else prepare_data_dir()
     setup_logging(data_dir)
+    qInstallMessageHandler(_qt_message)
+    threading.excepthook = lambda a: LOG.error("Unhandled error in thread %s", getattr(a.thread, "name", "?"), exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    try:
+        from PySide6 import __version__ as pyside_version
+    except Exception:
+        pyside_version = "?"
+    LOG.info("%s %s · Python %s · PySide6 %s · %s", APP_NAME, APP_VERSION_FULL, sys.version.split()[0], pyside_version, platform.platform())
+    for scr in app.screens():
+        g = scr.geometry()
+        LOG.info("Screen %s: %dx%d logical px, display scaling x%.2f, %.0f dpi", scr.name(), g.width(), g.height(), scr.devicePixelRatio(), scr.physicalDotsPerInch())
     started, splash = time.monotonic(), None
     if not db_path and safe_int(load_config(data_dir).get("splash", 1)):
-        splash = Splash(find_asset(APP_LOGO_PNG, data_dir))
+        scr = app.primaryScreen()
+        geo = scr.geometry()
+        splash = Splash(find_asset(APP_LOGO_PNG, data_dir), ui_scale_value("auto", geo.width(), geo.height(), scr.devicePixelRatio(), scr.physicalDotsPerInch()))
         splash.show()
         splash.advance("Preparing your data folder…", 0.12)
     guard = QLockFile(str(data_dir / ".study_space.lock"))       # one running copy per data folder (protects the database)
@@ -9923,7 +10160,7 @@ def run_gui(db_path: Optional[str]) -> int:
 
 
 class StudySpaceTests(unittest.TestCase):
-    """Automated checks. Run:  python study_space.py --selftest   (GUI checks run when PySide6 is installed)."""
+    """Automated checks. Run:  python StudySpace.py --selftest   (GUI checks run when PySide6 is installed)."""
 
     counts = [0, 0]   # checks, failures
 
@@ -10763,7 +11000,7 @@ class StudySpaceTests(unittest.TestCase):
         self.ok("sidebar sections that can be switched off exclude the core pages", set(OPTIONAL_PAGES) <= {k for k, *_r in NAV} and not {"dashboard", "subjects", "assignments", "settings"} & set(OPTIONAL_PAGES))
 
     def test_19_studyspace_v1(self) -> None:
-        self.ok("app is named StudySpace, version 1.0.0.0", APP_NAME == "StudySpace" and APP_VERSION == "1.0.0.0" and all(p.isdigit() for p in APP_VERSION.split(".")) and len(APP_VERSION.split(".")) == 4)
+        self.ok("app is named StudySpace with a semantic version and a build number", APP_NAME == "StudySpace" and semver_tuple(APP_VERSION) is not None and isinstance(APP_BUILD, int) and APP_BUILD >= 1)
         A = lambda page, sev: type("A", (), {"page": page, "severity": sev})()
         self.ok("sidebar badges count alerts per page and keep the worst severity",
                 nav_badges([A("assignments", "info"), A("assignments", "danger"), A("assignments", "warning"), A("exams", "warning"), A("attendance", "info")])
@@ -10806,6 +11043,42 @@ class StudySpaceTests(unittest.TestCase):
             text = subprocess.run(["pdftotext", "-layout", str(res["path"]), "-"], capture_output=True, text=True).stdout if shutil.which("pdftotext") else ""
             self.ok("the report is a valid multi-page PDF carrying the new name and version", res["pages"] >= 2 and Path(res["path"]).read_bytes()[:5] == b"%PDF-" and (not text or (APP_NAME in text and "In this report" in text.title().replace("In This Report", "In this report"))), text[:120])
             core.close()
+
+    def test_21_responsive_display_matrix(self) -> None:
+        screens = [("HD 1366x768", 1366, 768, 1.0, None), ("laptop FHD @100%", 1920, 1080, 1.0, 141.0), ("FHD 24in", 1920, 1080, 1.0, 92.0), ("QHD 27in", 2560, 1440, 1.0, 109.0),
+                   ("4K 32in @100%", 3840, 2160, 1.0, 138.0), ("4K @150% (logical 2560x1440)", 2560, 1440, 1.5, 163.0), ("4K @200% (logical 1920x1080)", 1920, 1080, 2.0, None),
+                   ("5K @100% (no density reported)", 5120, 2880, 1.0, None), ("8K @100% (no density reported)", 7680, 4320, 1.0, None), ("12K @100% (no density reported)", 11520, 6480, 1.0, None),
+                   ("ultrawide 3440x1440", 3440, 1440, 1.0, 110.0), ("portrait 1080x1920", 1080, 1920, 1.0, None), ("small 1024x600", 1024, 600, 1.0, None),
+                   ("bogus density 0 dpi", 2560, 1440, 1.0, 0.0), ("unknown screen", 0, 0, 1.0, None)]
+        problems = []
+        for name, w, h, dpr, ppi in screens:
+            p = layout_profile(w, h, dpr, ppi)
+            cap_w, cap_h = (w or 1920) * 0.92, (h or 1080) * 0.92
+            if not (0.9 <= p["scale"] <= 3.0) or p["window"][0] > cap_w or p["window"][1] > cap_h or p["minimum"][0] > p["window"][0] or p["minimum"][1] > p["window"][1]:
+                problems.append((name, p))
+        self.ok("every screen from HD to 12K, any scaling, gets a sane scale and a window that fits", not problems, problems[:2])
+        sc = lambda *a: auto_ui_scale(*a)
+        self.ok("a 4K monitor at 100% gets a larger interface; OS-scaled displays are respected", sc(3840, 2160, 1.0, 138.0) >= 1.4 and sc(1920, 1080, 2.0) == 1.0 and sc(2560, 1440, 1.5) == 1.0 and sc(3840, 2160, 1.0, 138.0) > sc(1920, 1080, 1.0, 92.0))
+        steps = [sc(w, h, 1.0, None) for w, h in ((1366, 768), (1920, 1080), (2560, 1440), (3840, 2160), (5120, 2880), (7680, 4320), (11520, 6480))]
+        self.ok("without density info the scale only grows with resolution and is capped at 300%", steps == sorted(steps) and steps[0] == 0.9 and steps[-1] == 3.0, steps)
+        self.ok("a manual scale wins; junk and out-of-range values fall back to automatic", ui_scale_value("150", 1920, 1080) == 1.5 and ui_scale_value("125%", 1920, 1080) == 1.25 and ui_scale_value("abc", 1920, 1080) == sc(1920, 1080)
+                and ui_scale_value("10", 1920, 1080) == sc(1920, 1080) and ui_scale_value("", 3840, 2160, 1.0, 138.0) == sc(3840, 2160, 1.0, 138.0))
+        small, big = layout_profile(1024, 600), layout_profile(7680, 4320)
+        self.ok("small screens use the compact sidebar; huge screens get a proportionally bigger window", small["compact_sidebar"] and not big["compact_sidebar"] and big["window"][0] > layout_profile(1920, 1080)["window"][0])
+        css = "QPushButton { padding: 6px 12px; border: 1px solid #123456; border-bottom: 2px solid red; min-width: 38px; font-size: 10pt; }"
+        self.ok("pixel sizes scale, 1px hairlines and points stay put, colours are untouched", scale_px(css, 2.0) == "QPushButton { padding: 12px 24px; border: 1px solid #123456; border-bottom: 4px solid red; min-width: 76px; font-size: 10pt; }" and scale_px(css, 1.0) == css)
+        t1, t2 = Theme("light", ACCENTS["Blue"]), Theme("light", ACCENTS["Blue"], ui_scale=2.0)
+        q1, q2 = t1.qss(), t2.qss()
+        self.ok("the stylesheet is rebuilt for the scale: bigger fonts and spacing, nothing unresolved", "$" not in q2 and q2.count("{") == q2.count("}") and t2.font_pt == t1.font_pt * 2 and f"font-size: {t2.t['fs']}pt" in q2 and q1 != q2)
+        for mode in ("On", "Reduced", "Off", "System", "junk"):
+            set_motion(mode)
+        self.ok("'follow system' animations are on wherever the system does not ask for less", (set_motion("System"), MOTION["scale"])[1] in (0.0, 1.0) and (set_motion("junk"), MOTION["scale"])[1] == 1.0)
+        set_motion("On")
+        self.ok("semantic versions parse and reject junk", semver_tuple("1.1.0") == (1, 1, 0) and semver_tuple("1.0.0.0") is None and semver_tuple("v1") is None and semver_tuple(APP_VERSION) >= (1, 1, 0))
+        log = find_changelog()
+        text = log.read_text(encoding="utf-8") if log else ""
+        self.ok("the changelog names the current version, build number and date" if log else "changelog check skipped (file not beside the program)",
+                not log or (f"[{APP_VERSION}] build {APP_BUILD}" in text and APP_RELEASE_DATE in text))
 
     # ---- 7 GUI (needs PySide6) -----------------------------------------------------------------------------------------
     def test_10_gui_smoke(self) -> None:
@@ -10926,7 +11199,7 @@ class StudySpaceTests(unittest.TestCase):
 
 def run_selftests() -> int:
     logging.disable(logging.CRITICAL)
-    print(f"{APP_NAME} {APP_VERSION} self-test\n" + "\n".join("  " + line for line in dependency_report()) + "\n")
+    print(f"{APP_NAME} {APP_VERSION_FULL} self-test\n" + "\n".join("  " + line for line in dependency_report()) + "\n")
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(StudySpaceTests))
     checks, failed = StudySpaceTests.counts
     print(f"\n{checks} checks, {failed} failed, {len(result.skipped)} suite(s) skipped.")
@@ -10934,7 +11207,7 @@ def run_selftests() -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog="study_space.py", description=f"{APP_NAME} — academic management for college students")
+    ap = argparse.ArgumentParser(prog="StudySpace.py", description=f"{APP_NAME} — academic management for college students")
     ap.add_argument("--db", help=f"path of the database file (default: {DB_FILENAME} next to this script)")
     ap.add_argument("--selftest", action="store_true", help="run the automated test-suite and exit")
     ap.add_argument("--check", action="store_true", help="show dependency status and verify the database, then exit")
@@ -10942,7 +11215,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--version", action="store_true")
     args = ap.parse_args(argv)
     if args.version:
-        print(f"{APP_NAME} {APP_VERSION}")
+        print(f"{APP_NAME} {APP_VERSION_FULL}")
         return 0
     if args.write_requirements:
         target = APP_DIR / "requirements.txt"

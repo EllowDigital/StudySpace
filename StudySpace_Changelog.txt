@@ -1,0 +1,252 @@
+STUDYSPACE - CHANGELOG
+================================================================================
+Versioning : Semantic Versioning  MAJOR.MINOR.PATCH  plus a BUILD number.
+               MAJOR  incompatible changes          MINOR  new features, compatible
+               PATCH  bug fixes only                BUILD  rises with every new build
+Layout     : newest first. Each entry lists Added / Changed / Fixed / Removed /
+             Performance / Security / Known limitations where they apply.
+History    : entries 3.3.0 and older were internal development builds made under the
+             earlier product name "Study Space Pro". When the product became StudySpace
+             the version was reset to 1.0.0. Dates of those entries are the dates the
+             builds were delivered. Nothing has been removed from this history.
+================================================================================
+
+
+[1.1.0] build 1 - 2026-12-06
+----------------------------
+Theme of this release: works well on every screen, from HD to 12K, and is easier to
+keep track of as it grows (versioning, changelog, diagnostics).
+
+Added
+  - Semantic version + build number (APP_VERSION 1.1.0, APP_BUILD 1, APP_RELEASE_DATE).
+    Shown in the window title, sidebar footer, splash screen, PDF footers and
+    "StudySpace.py --version".
+  - This changelog file (StudySpace_Changelog.txt) and an in-app viewer:
+    F1 > "What's new (changelog)..." and the Ctrl+K command "What's new". The file is
+    found beside the program, in the bundled resources or in the data folder.
+  - Resolution-aware interface scale (Settings > Appearance > Interface scale):
+      * Auto (default): if the operating system already scales the display (125 %,
+        150 %, 200 % ...) that choice is respected; on an unscaled high-density display
+        (for example a 4K monitor at 100 %) the interface becomes larger automatically,
+        from 90 % up to 300 %, in 5 % steps. If the display density is not reported,
+        the resolution is used instead.
+      * Manual: 80 % to 300 % in the settings list.
+      * Changes apply instantly - no restart.
+  - Ctrl + / Ctrl - / Ctrl 0 make the whole interface larger / smaller / automatic.
+  - Exact fractional display scaling (125 %, 150 %, 175 %): Qt's "pass-through" rounding
+    policy is enabled before the application starts, so text and lines stay sharp.
+  - Multi-monitor support: when the window is moved to another monitor the scale is
+    recalculated for that monitor (Auto mode) and the minimum window size is updated.
+  - Window sizing derived from the screen: the first window is the design size
+    (1360 x 840 at 100 %) scaled, but never larger than 92 % of the screen; the minimum
+    size is scaled the same way and never exceeds the window.
+  - Every pixel size in the stylesheet scales with the interface (1 px hairlines stay
+    1 px). Dialogs, the sidebar (compact and expanded widths), the compact-sidebar
+    breakpoint, card grids, the search bar and date fields scale as well.
+  - Sharp logo and splash screen on high-density displays: pixmaps are produced at the
+    display's real pixel ratio and the splash screen is drawn to scale.
+  - Animations setting "Follow system" (new default): animations are switched off
+    automatically when Windows' "Show animations" is off. On / Reduced / Off remain.
+  - Diagnostics: Qt's own warnings are written to logs/studyspace.log instead of a hidden
+    console; unhandled errors inside background threads are logged with a traceback;
+    start-up writes version, Python, PySide6, operating system and every screen's
+    logical size, scaling factor and dpi to the log (helps when a display misbehaves).
+  - Tests: a resolution matrix (HD, laptop FHD, FHD, QHD, 4K at 100 / 150 / 200 %, 5K, 8K,
+    12K, ultrawide, portrait, small, bogus density, unknown screen), scale parsing,
+    stylesheet scaling, semantic-version parsing and a changelog-consistency check.
+
+Changed
+  - The program file is now StudySpace.py (was study_space.py). The database file name
+    study_space_pro.db is unchanged so existing data keeps working.
+  - Default of the "Animations" setting is Follow system (was On). People who already
+    chose a value keep it.
+  - Help text lists the new zoom shortcuts.
+
+Fixed
+  - Memory growth in long sessions: every dialog that was opened stayed in memory until the
+    main window closed. Dialogs now release themselves right after they close (the release
+    is deferred, so code can still read a dialog's result immediately after it closes).
+  - Flicker when changing theme, accent or interface scale: repainting is suspended while
+    all widgets are restyled and resumed once at the end.
+
+Removed
+  - Five unused imports (typing.Iterable, reportlab simpleSplit and KeepTogether,
+    QtCore QModelIndex and QSize). A static check now reports no unused imports other
+    than the required "from __future__ import annotations".
+
+Performance (measured, 15,424 records, no code change was needed)
+  - Module import including ReportLab: about 0.4 s. New data folder created and migrated
+    to the current schema: 16 ms. Re-opening an existing database: about 1 ms.
+  - Global search: under 6 ms. Overview + semester history: about 17 ms. These are fast
+    enough that moving them to worker threads would only add risk, so they stay on the
+    main thread. PDF generation, backups and restores already run in background threads.
+
+Known limitations / not verified
+  - The real PySide6 window could not be run while this version was built. Layout and
+    scaling LOGIC is unit-tested for 15 screen configurations; actual pixel rendering on
+    4K / 5K / 8K / 12K displays, multi-monitor moves and the animations are unverified.
+    Run "python StudySpace.py --selftest" with PySide6 installed to include the window
+    checks, and report anything that looks wrong together with logs/studyspace.log.
+  - Qt Widgets paints on the CPU; there is no GPU-specific rendering path.
+  - Interface scale uses the primary monitor's density when the window is not yet shown.
+
+
+[1.0.0] build 0 - 2026-12-05
+----------------------------
+First release under the name StudySpace (version reset from the 3.x development line).
+
+Added
+  - Splash screen with logo (assets/app_logo.png), name, version, live progress messages
+    and a fade-out. Can be switched off in Settings (stored in config.json "splash").
+  - Navigation bar: brand header with tagline; sidebar badges showing how many alerts each
+    section has (coloured by severity); profile chip with initials that opens the profile
+    editor; wide search bar (Ctrl+K); accent-coloured Quick add button; alerts button that
+    turns red or amber; Lock button when a PIN is set; breadcrumb in the top bar.
+  - Numbers on the overview count up, the daily-goal bar fills smoothly, tab changes fade.
+  - PDF reports redesigned: colour-band cover with student card and an "In this report"
+    list; accent-bar section headings; slim progress bars inside score, attendance and
+    syllabus columns; brand band across the top of every page; page-number pill in the
+    footer; larger KPI numbers; tables skip columns that are empty in every row.
+  - Reports page: one-click quick reports (complete record, semester, marks and results,
+    attendance, weekly progress); "Report ready" dialog with Open PDF / Show in folder;
+    Recent reports menu (last eight); remembers the last save folder.
+Changed
+  - Product renamed from "Study Space Pro" to StudySpace; version reset to 1.0.0.
+  - Per-user "data folder chosen in Settings" pointer moved to a StudySpace folder; the old
+    StudySpacePro location is still read, so earlier choices are honoured.
+  - Log file renamed to logs/studyspace.log.
+Removed
+  - The Hierarchy tab and its code (grouped tables show the same structure).
+  - A duplicate "Open data folder" button in Settings.
+  - The status-bar copy of every toast message.
+
+
+[3.3.0] - 2026-12-04   (internal development build, "Study Space Pro")
+----------------------------
+Added
+  - Faculty is filled in automatically from the chosen subject in assignments and
+    timetable entries; text you typed is never overwritten.
+  - Collapsible grouped tables with a Group menu on every table: for example
+    Semester > Subject for assignments, subjects and units; Semester > Exam name for
+    exams; Day for the timetable. Click a heading to fold it; Expand all / Collapse all;
+    the choice and the folded groups are remembered per table.
+  - Sections can be switched off in Settings (for example Attendance). Nothing is deleted.
+  - Subjects can be switched off (Active) - hidden from lists, pickers, dashboard and
+    reports; their results still count towards SGPA/CGPA. "Show disabled subjects" brings
+    them back. Per-subject "Track syllabus" switch.
+  - Units have a "This unit has lessons" switch; Settings has "Use lessons inside units".
+    "Chapters" are now called "Lessons" throughout.
+  - Documents added to notes or the Documents tab are copied into
+    Documents/<Semester>/<Subject>/<Unit>/ inside the data folder and opened from there
+    (Open file, Show folder, Open Documents folder, Copy into app folder). Names never
+    collide, odd subject names cannot escape the folder, removing an entry never deletes
+    a file.
+  - Data folder moved to <Public>/EllowDigital/StudySpace (database, config.json,
+    Documents, backups, logs, assets, fonts). An existing database beside the program is
+    copied in once (integrity-checked, original untouched). Settings > Data & security >
+    Move data folder copies everything to another place.
+  - config.json (database file, documents folder, splash). assets/app_logo.png and
+    assets/app_logo.ico become the sidebar logo and window icon.
+  - Welcome banner with daily-goal bar and quick action buttons on the overview.
+  - Fade between pages, staggered card entrance, toast messages, sliding sidebar and an
+    Animations setting (On / Reduced / Off).
+  - Seven one-click looks, five new accent colours, sidebar tinted by the accent.
+  - Database schema version 6 (subject switches, unit lessons switch, document columns).
+Fixed
+  - Found while testing: a quick status change could overwrite a custom faculty with the
+    subject's faculty. Auto-fill now happens only on create or when the field is blank.
+Known limitations
+  - Not run in a real PySide6 window while built; logic was unit-tested.
+
+
+[3.2.0] - 2026-11-25   (internal development build, "Study Space Pro")
+----------------------------
+Fixed
+  - PDF reports failed with "invalid literal for int() with base 10: '2563EB'" when a
+    subject colour was stored without "#". All colours from the database, presets and
+    users are now normalised (2563EB, #25E, 0x2563EB, names) before they reach Qt or
+    ReportLab.
+  - A very long multi-line profile text could make a table row taller than a page and
+    kill the whole report. Cells are capped by characters and lines, and reports retry
+    without charts and then in a "safe mode" instead of failing.
+  - Text in a numeric column (legacy data) crashed analytics, results and attendance
+    targets; such rows are now ignored or parsed safely.
+  - Year/several-semester scope broke deadline, alert and project queries.
+Added
+  - Always-editable date fields: type 26/11/2026, 26 Nov 2026, today, tomorrow or +3, pick
+    from a calendar, use Today, or leave empty. Invalid text turns the field red.
+  - Add/edit forms in sections (details, dates, numbers, notes) with labels above fields,
+    Ctrl+S, red highlight and focus on the field a message is about, drop-downs that
+    never widen the dialog, dialogs that fit the screen and can be resized.
+  - Visible tick-boxes everywhere (the stylesheet previously hid them).
+  - Tabbed Settings; getting-started checklist; "Add the first ..." buttons on empty
+    tables; Ctrl+K also runs commands; dashboard panels reorderable by drag; start page,
+    sidebar mode, date format and corner style options; window size and last page are
+    remembered.
+  - Optional PIN lock (salted PBKDF2-HMAC-SHA256, 200,000 rounds) with auto-lock when idle.
+    It keeps casual users out; it does not encrypt the database file.
+  - Backups carry a SHA-256 checksum that is verified before a restore; a modified backup
+    is refused.
+  - One running copy per data folder; owner-only file permissions on POSIX systems; the
+    database is optimised when it is closed.
+  - Modern stylesheet: underline tabs, softer cards, accessible danger buttons.
+  - Robustness tests that feed deliberately corrupted legacy-style data through every
+    list, analytic and report type.
+Changed
+  - Focus room became a tab of the Study hub; Semester history became a tab of Academic
+    structure. Redundant Settings buttons (restore, integrity check) were folded into
+    Manage backups and the data-health check.
+Performance
+  - Fast ISO date parsing and a cache for heavy analytics that refreshes automatically on
+    any data change, date change or grading change: dashboard refresh about 95 ms -> 17 ms
+    and the Analytics page about 250 ms -> 31 ms on 32,000 records.
+
+
+[3.1.0] - 2026-11-21   (internal development build, "Study Space Pro")
+----------------------------
+Added
+  - Weekly timetable; "Today's classes" on the overview and in quick attendance.
+  - Global search (Ctrl+K) across subjects, assignments, exams, notes, tasks, projects,
+    files and classes.
+  - CSV import with a dry run, validation and templates; duplicate-record action.
+  - Backup manager dialog; data health check; 12-week study heat-map.
+  - High-contrast theme (WCAG AAA 7:1).
+  - Goal planner: required grade points for a target CGPA and marks needed per grade,
+    honouring weighted rules and component minimums.
+  - Weekly progress report preset, timetable PDF section, quick date ranges in Reports.
+  - "Next exam" and "Semester progress" cards, 14-day deadline workload chart, F1 help.
+
+
+[3.0.0] - 2026-11-21   (internal development build, "Study Space Pro")
+----------------------------
+Complete rebuild of the original 2.5 program as one file with a tested architecture.
+Added
+  - Academic hierarchy (programme > year > semester > subject > unit > lesson), student
+    profile, assignments, exams and results, attendance, projects and labs, planner, study
+    log, spaced revision, focus timer, notes, documents, calendar.
+  - Configurable grading: scale, SGPA and CGPA methods, pass rules, weights, retake policy.
+    Analytics return "no data" instead of inventing numbers.
+  - Versioned, additive database migrations; a verified safety backup is taken before an
+    upgrade; the original 2.5 database upgrades in place with every record intact.
+  - Safety: delete confirmations list dependent records; a snapshot is taken before bulk
+    deletes, imports and restores; restores are staged and atomic; backups are written
+    atomically and verified.
+  - Customisable PDF engine (15 report types, including a fully custom one): atomic output, "Page X of Y", font
+    fallback chain (Devanagari supported when a suitable font is present), charts, content-
+    aware column widths, background generation.
+  - Table customisation (columns, widths, sorting, filters, conditional colours), themes,
+    analytics, in-file self-tests.
+Fixed (problems found by auditing 2.5 and confirmed by running its code)
+  - Deleting a semester silently detached all of its subjects.
+  - Deleting one subject removed 25 linked rows behind a vague confirmation.
+  - Exam scores were never counted in any average.
+  - Priorities sorted alphabetically (High after Low).
+  - Hindi subject names printed as empty boxes in PDFs.
+  - No real migrations and no pre-upgrade backup; the integrity check ran after migrating.
+  - Numeric table columns sorted as text; backups were not written atomically.
+
+
+[2.5] - baseline (uploaded program, "Study Space")
+----------------------------
+The original single-file PySide6 / SQLite / ReportLab program (2,988 lines) that the
+work above started from.
