@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import dataclasses
 import functools
 import hashlib
 import hmac
@@ -47,6 +48,8 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import webbrowser
+from urllib.parse import quote
 import time
 import unittest
 import uuid
@@ -58,9 +61,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 APP_NAME = "StudySpace"
-APP_VERSION = "1.1.1"                   # semantic version: MAJOR.MINOR.PATCH
-APP_BUILD = 2                           # increased for every new build
-APP_RELEASE_DATE = "2026-12-06"
+APP_VERSION = "1.2.0"                   # semantic version: MAJOR.MINOR.PATCH
+APP_BUILD = 3                           # increased for every new build
+APP_RELEASE_DATE = "2026-12-24"
 APP_VERSION_FULL = f"{APP_VERSION} (build {APP_BUILD})"
 DB_FILENAME = "study_space_pro.db"
 APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
@@ -108,6 +111,65 @@ UI = {"scale": 1.0}                                        # current interface s
 def S(n: float) -> int:
     """A design pixel size scaled to the current interface scale."""
     return int(round(n * UI["scale"]))
+
+
+MULTI_UNIT_TABLES = ("exams", "assignments", "marks", "study_sessions", "notes", "attachments")    # records that can cover several units
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
+ASSET_SUBDIRS = {"logo": "logos", "photo": "photos"}
+
+
+def units_label(numbers: Sequence[int], dash: str = "–") -> str:
+    """[1] -> 'Unit 1' · [1,2,3] -> 'Units 1–3' · [1,3,5] -> 'Units 1, 3, 5' · [] -> ''."""
+    nums = sorted({int(n) for n in numbers})
+    if not nums:
+        return ""
+    if len(nums) == 1:
+        return f"Unit {nums[0]}"
+    parts, start, prev = [], nums[0], nums[0]
+    for n in nums[1:] + [None]:
+        if n is not None and n == prev + 1:
+            prev = n
+            continue
+        parts.append(str(start) if start == prev else f"{start}{dash}{prev}")
+        if n is not None:
+            start = prev = n
+    return "Units " + ", ".join(parts)
+
+
+_AMP = re.compile(r"(?<!&)&(?!&)")
+
+
+def mn(text: Any) -> str:
+    """Qt treats a single '&' as a keyboard-shortcut marker ('Notes & files' would show 'Notes _files').
+    A doubled '&&' prints one. Safe to apply twice."""
+    return _AMP.sub("&&", str(text))
+
+
+def normalize_whatsapp_number(raw: Any, default_cc: Any = "") -> Optional[str]:
+    """'+91 98765-43210' -> '919876543210' (digits with country code, which is what wa.me needs).
+
+    A local number gets the default country code and loses a leading trunk '0'. None if it cannot be a phone number."""
+    text = str(raw or "").strip()
+    digits = re.sub(r"\D", "", text)
+    cc = re.sub(r"\D", "", str(default_cc or "")).lstrip("0")
+    if text.startswith("+"):
+        pass
+    elif digits.startswith("00"):
+        digits = digits[2:]                                   # 0044... -> 44...
+    elif cc:
+        local = digits.lstrip("0")
+        digits = local if (len(local) > 10 and local.startswith(cc)) else cc + local
+    return digits if 8 <= len(digits) <= 15 else None
+
+
+def whatsapp_link(number: Optional[str] = None, text: str = "") -> str:
+    """https://wa.me/<number>?text=...  (no number: WhatsApp lets you choose the contact). No WhatsApp API involved."""
+    base = f"https://wa.me/{number}" if number else "https://wa.me/"
+    return base + (f"?text={quote(text, safe='')}" if text else "")
+
+
+def whatsapp_message(title: str) -> str:
+    return f"{str(title)[:120]} - shared from {APP_NAME}. The PDF is attached."
 
 
 def semver_tuple(version: str) -> Optional[tuple[int, int, int]]:
@@ -954,6 +1016,19 @@ def _m6_flags_and_files(db: Database) -> None:
     db.conn.execute("CREATE INDEX IF NOT EXISTS idx_attach_subject ON attachments(subject_id)")
 
 
+def _m7_record_units(db: Database) -> None:
+    """Exams, assignments, assessments, study sessions, notes and documents can cover SEVERAL units."""
+    db.conn.execute("""CREATE TABLE IF NOT EXISTS record_units (
+        entity_type TEXT NOT NULL, record_id INTEGER NOT NULL,
+        unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+        PRIMARY KEY (entity_type, record_id, unit_id))""")
+    db.conn.execute("CREATE INDEX IF NOT EXISTS idx_record_units_unit ON record_units(unit_id)")
+    for table in MULTI_UNIT_TABLES:
+        if "unit_id" in db.columns(table):          # keep every link that already existed
+            db.conn.execute(f"INSERT OR IGNORE INTO record_units(entity_type, record_id, unit_id) SELECT '{table}', id, unit_id FROM {table} WHERE unit_id IS NOT NULL")
+        db.conn.execute(f"CREATE TRIGGER IF NOT EXISTS trg_ru_{table} AFTER DELETE ON {table} BEGIN DELETE FROM record_units WHERE entity_type='{table}' AND record_id=OLD.id; END")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Database], None]]] = [
     (1, "baseline_2x_schema", _m1_baseline),
     (2, "academic_structure", _m2_structure),
@@ -961,6 +1036,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Database], None]]] = [
     (4, "indexes_and_integrity", _m4_integrity),
     (5, "weekly_timetable", _m5_timetable),
     (6, "subject_flags_and_managed_files", _m6_flags_and_files),
+    (7, "multi_unit_links", _m7_record_units),
 ]
 LATEST_SCHEMA = MIGRATIONS[-1][0]
 
@@ -1564,7 +1640,7 @@ DEFAULT_SETTINGS = {
     "date_style": "%d %b %Y", "auto_backup": "1", "backup_keep": "14", "grading": "",
     "table_colors": "", "status_colors": "", "dashboard_panels": "", "sidebar_mode": "Auto", "corners": "Rounded",
     "start_page": "last", "last_page": "dashboard", "lock_hash": "", "lock_salt": "", "lock_iters": "200000", "lock_idle": "0",
-    "onboarding_dismissed": "0", "window_geometry": "", "recent_reports": "", "last_report_dir": "", "use_lessons": "1", "hidden_pages": "", "show_inactive": "0",
+    "onboarding_dismissed": "0", "window_geometry": "", "recent_reports": "", "last_report_dir": "", "whatsapp_number": "", "whatsapp_cc": "", "use_lessons": "1", "hidden_pages": "", "show_inactive": "0",
     "animations": "System", "ui_scale": "auto", "show_hero": "1", "show_quick_actions": "1", "files_copy_default": "1",
 }
 
@@ -1746,6 +1822,7 @@ QLabel#MetricValue { font-size: ${fs_metric}pt; font-weight: 700; color: $accent
 QLabel#Timer { font-size: ${fs_timer}pt; font-weight: 700; color: $accent_text; padding: 8px; }
 QLabel#EmptyState { background: $panel; color: $muted; border: 1px dashed $border; border-radius: ${radius}px; padding: 28px; }
 QLabel#Banner { background: $warning_soft; color: $warning_text; border: 1px solid $warning; border-radius: ${radius_s}px; padding: 8px 12px; }
+QLabel#BannerGood { background: $success_soft; color: $success_text; border: 1px solid $success; border-radius: ${radius_s}px; padding: 8px 12px; }
 QLabel#BannerDanger { background: $danger_soft; color: $danger_text; border: 1px solid $danger; border-radius: ${radius_s}px; padding: 8px 12px; }
 QLabel#Badge { background: $accent_soft; color: $accent_text; border-radius: ${radius_s}px; padding: 2px 8px; font-weight: 600; }
 QFrame#Sidebar { background-color: $side; border: none; }
@@ -2446,6 +2523,19 @@ for _t, _i in DEFAULT_GROUP.items():
     ENTITIES[_t].default_group = _i
 for _t, _a in AUTOFILL.items():
     ENTITIES[_t].autofill = _a
+for _t in MULTI_UNIT_TABLES:                      # the single "Unit" drop-down becomes a multi-select "Units covered"
+    _e, _fs = ENTITIES[_t], list(ENTITIES[_t].fields)
+    _units_field = F("units", "Units covered (choose one or more)", "units", parent="subject_id")
+    _at = next((i for i, f in enumerate(_fs) if f.key == "unit_id"), None)
+    if _at is not None:
+        _fs[_at] = _units_field
+    else:
+        _fs.insert(next((i for i, f in enumerate(_fs) if f.key == "subject_id"), -1) + 1, _units_field)
+    _e.fields = tuple(_fs)
+    _cols = [dataclasses.replace(c, vis=False) if c.key == "unit" else c for c in _e.columns]      # the old one-unit column is replaced
+    if not any(c.key == "units_text" for c in _cols):
+        _cols.insert(next((i for i, c in enumerate(_cols) if c.key == "subject"), -1) + 1, C("units_text", "Units covered", 170))
+    _e.columns = tuple(_cols)
 
 
 # ---- table row logic (pure Python; the Qt model is a thin wrapper) -------------------
@@ -2516,15 +2606,30 @@ class RowSet:
         self.text_filters: dict[str, str] = {}       # column -> substring
         self.date_range: tuple[str, Optional[str], Optional[str]] = ("", None, None)
         self.sort_keys: list[tuple[str, bool]] = []  # (column, ascending)
-        for r in self.all:
-            r["_s"] = " ".join(format_cell(c, r, date_style) for c in columns).casefold()
+        self._indexed = False                         # the text index costs memory, so it only exists while searching
+
+    def _ensure_index(self) -> None:
+        if not self._indexed:
+            cols = list(self.columns.values())
+            for r in self.all:
+                r["_s"] = " ".join(format_cell(c, r, self.date_style) for c in cols).casefold()
+            self._indexed = True
+
+    def _drop_index(self) -> None:
+        if self._indexed:
+            for r in self.all:
+                r.pop("_s", None)
+            self._indexed = False
 
     def display(self, row: dict, key: str) -> str:
         return format_cell(self.columns[key], row, self.date_style)
 
     def view(self) -> list[dict]:
         out = self.all
+        if not self.search_text:
+            self._drop_index()
         if self.search_text:
+            self._ensure_index()
             terms = self.search_text.casefold().split()
             out = [r for r in out if all(t in r["_s"] for t in terms)]
         for key, allowed in self.value_filters.items():
@@ -2621,6 +2726,7 @@ class Repository:
         self.snapshot_hook: Optional[Callable[[str], Any]] = None
         self.fixed_today: Optional[date] = None   # tests may pin "today"
         self.files_root: Path = db.path.parent / "Documents"   # where the app keeps its own copies of documents
+        self.data_root: Path = db.path.parent                  # the data folder (assets/, Documents/ …); AppCore sets the real one
 
     def today(self) -> date:
         return self.fixed_today or date.today()
@@ -2648,10 +2754,15 @@ class Repository:
         ctx = self.context()
         hidden = set() if self.settings.get_bool("show_inactive") or not ent.hide_inactive else {r[0] for r in self.db.q("SELECT id FROM subjects WHERE COALESCE(is_active,1)=0")}
         out = []
+        links = self._unit_links(ent.table) if ent.table in MULTI_UNIT_TABLES else None
         for r in self.db.q(sql, args):
             d = dict(r)
             if hidden and (d.get("id") if ent.table == "subjects" else d.get("subject_id")) in hidden:
                 continue            # switched-off subjects stay in the database but out of everyday views
+            if links is not None:
+                ids = links.get(d.get("id"), [])
+                d["unit_ids"] = [u for u, _n in ids]
+                d["units_text"] = units_label([n for _u, n in ids])
             for key in ("subject_color", "color"):
                 if key in d:
                     d[key] = hex_norm(d[key], "#356AE6")      # legacy/hand-typed colours never reach Qt or ReportLab
@@ -2719,7 +2830,7 @@ class Repository:
             if v is None or v == "":
                 if f.required:
                     raise ValidationError(f"{f.label} is required.")
-                out[f.key] = None if f.kind in ("int", "float", "fk") else (0 if f.kind == "bool" else "")
+                out[f.key] = [] if f.kind == "units" else None if f.kind in ("int", "float", "fk") else (0 if f.kind == "bool" else "")
                 continue
             if f.kind in ("int", "float"):
                 n = safe_float(v)
@@ -2734,6 +2845,9 @@ class Repository:
                 out[f.key] = safe_int(v) or None
                 if f.required and not out[f.key]:
                     raise ValidationError(f"{f.label} is required.")
+            elif f.kind == "units":
+                items = v.replace(";", ",").split(",") if isinstance(v, str) else (v if isinstance(v, (list, tuple, set)) else [v])
+                out[f.key] = sorted({n for n in (safe_int(x) for x in items) if n})
             elif f.kind == "date":
                 out[f.key] = self._date_ok(f.label, str(v))
             elif f.kind == "bool":
@@ -2866,7 +2980,7 @@ class Repository:
         return m
 
     # ---- writing ---------------------------------------------------------
-    def _prepare(self, ent: Entity, c: dict, current: Optional[dict] = None, creating: bool = False) -> dict:
+    def _prepare(self, ent: Entity, c: dict, current: Optional[dict] = None, creating: bool = False, units: Optional[list] = None) -> dict:
         cols = set(self.db.columns(ent.table))
         c = dict(c)
         if ent.table == "notes":
@@ -2880,7 +2994,7 @@ class Repository:
             p = self._check_file(self.resolve_file(c.get("file_path")))
             unchanged = bool(current and current.get("managed") and str(current.get("file_path")) == str(c.get("file_path")))
             if safe_int(c.get("managed")) and not unchanged:
-                c["file_path"], c["size_bytes"] = self.store_file(p, self.folder_parts(c.get("subject_id"), c.get("unit_id")))
+                c["file_path"], c["size_bytes"] = self.store_file(p, self.folder_parts(c.get("subject_id") or (current or {}).get("subject_id"), units if units is not None else c.get("unit_id")))
                 c["managed"] = 1
             elif safe_int(c.get("managed")):
                 c["size_bytes"] = p.stat().st_size
@@ -2889,6 +3003,8 @@ class Repository:
             c["display_name"] = c.get("display_name") or p.name
         if ent.table == "semesters" and "status" in c:
             c["is_active"] = 1 if c["status"] == "Active" else 0
+        if units is not None and "unit_id" in cols:
+            c["unit_id"] = units[0] if units else None               # the first unit stays in the classic column for compatibility
         bad = [k for k in c if k not in cols]
         if bad:
             raise ValueError(f"Unknown column(s) for {ent.table}: {bad}")
@@ -2896,17 +3012,20 @@ class Repository:
 
     def insert(self, table: str, values: dict) -> int:
         ent = self.entity(table)
-        c = self.clean(ent, values)
+        c = self.clean(ent, self._legacy_units(ent, values))
+        units = c.pop("units", None)
         for k, v in ent.defaults.items():
             c.setdefault(k, v)
         self.validate(ent, c, None)
-        c = self._prepare(ent, c, creating=True)
+        self._check_units(c.get("subject_id"), units)
+        c = self._prepare(ent, c, creating=True, units=units)
         cols = list(c)
         try:
             with self.db.transaction():
                 rid = self.db.conn.execute(
                     f"INSERT INTO {ent.table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                     [c[k] for k in cols]).lastrowid
+                self._write_units(ent.table, rid, units)
         except sqlite3.IntegrityError as exc:
             raise ValidationError(self._friendly(exc)) from exc
         self.bus.notify(table)
@@ -2917,15 +3036,19 @@ class Repository:
         current = self.get(table, rid)
         if current is None:
             raise ValidationError("This record no longer exists. Refresh and try again.")
-        c = self.clean(ent, values)
+        c = self.clean(ent, self._legacy_units(ent, values))
+        units = c.pop("units", None)
         self.validate(ent, c, rid, current)
-        c = self._prepare(ent, c, current)
-        if not c:
+        self._check_units(c.get("subject_id") or current.get("subject_id"), units)
+        c = self._prepare(ent, c, current, units=units)
+        if not c and units is None:
             return
         try:
             with self.db.transaction():
-                self.db.conn.execute(f"UPDATE {ent.table} SET {','.join(f'{k}=?' for k in c)} WHERE id=?",
-                                     [*c.values(), rid])
+                if c:
+                    self.db.conn.execute(f"UPDATE {ent.table} SET {','.join(f'{k}=?' for k in c)} WHERE id=?",
+                                         [*c.values(), rid])
+                self._write_units(ent.table, rid, units)
         except sqlite3.IntegrityError as exc:
             raise ValidationError(self._friendly(exc)) from exc
         self.bus.notify(table)
@@ -3069,10 +3192,10 @@ class Repository:
         if c.get("email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", c["email"]):
             raise ValidationError("Enter a valid email address (or leave it blank).")
         if c.get("photo_path"):
-            p = Path(c["photo_path"]).expanduser()
-            if not p.is_file() or p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}:
-                raise ValidationError("The profile photograph must be an existing image file.")
-            c["photo_path"] = str(p.resolve())
+            try:
+                c["photo_path"] = self.import_asset(c["photo_path"], "photo", "student_photo")      # a copy lives in <data folder>/assets/photos
+            except ValidationError as exc:
+                raise ValidationError("The profile photograph must be an existing image file (PNG, JPG, BMP, GIF or WEBP).") from exc
         c["updated_at"] = datetime.now().isoformat(timespec="seconds")
         with self.db.transaction():
             self.db.conn.execute("INSERT OR IGNORE INTO student_profile(id) VALUES(1)")
@@ -3080,6 +3203,87 @@ class Repository:
         self.bus.notify("student_profile")
 
     # ---- files, milestones, revisions ------------------------------------
+    # ---- several units per record --------------------------------------------------------------------
+    @staticmethod
+    def _legacy_units(ent: "Entity", values: dict) -> dict:
+        """Older callers pass a single ``unit_id``; it becomes a one-unit selection."""
+        if ent.table in MULTI_UNIT_TABLES and "unit_id" in values and "units" not in values:
+            uid = safe_int(values["unit_id"])
+            return {**values, "units": [uid] if uid else []}
+        return values
+
+    def _check_units(self, subject_id: Any, units: Optional[list]) -> None:
+        if not units:
+            return
+        rows = self.db.q(f"SELECT id, subject_id, unit_no FROM units WHERE id IN ({','.join('?' * len(units))})", list(units))
+        if len(rows) != len(set(units)):
+            raise ValidationError("One of the selected units no longer exists. Refresh and choose again.")
+        bad = [r["unit_no"] for r in rows if subject_id and r["subject_id"] != safe_int(subject_id)]
+        if bad:
+            raise ValidationError(f"Unit {', '.join(str(b) for b in bad)} belongs to a different subject than the one chosen.")
+
+    def _write_units(self, table: str, rid: int, units: Optional[list]) -> None:
+        if units is None or table not in MULTI_UNIT_TABLES:
+            return
+        self.db.conn.execute("DELETE FROM record_units WHERE entity_type=? AND record_id=?", (table, rid))
+        self.db.conn.executemany("INSERT OR IGNORE INTO record_units(entity_type, record_id, unit_id) VALUES(?,?,?)", [(table, rid, u) for u in units])
+
+    def unit_ids_for(self, table: str, rid: int) -> list[int]:
+        return [r[0] for r in self.db.q("SELECT ru.unit_id FROM record_units ru JOIN units u ON u.id=ru.unit_id WHERE ru.entity_type=? AND ru.record_id=? ORDER BY u.unit_no", (table, rid))]
+
+    def _unit_links(self, table: str) -> dict[int, list[tuple[int, int]]]:
+        out: dict[int, list[tuple[int, int]]] = {}
+        for r in self.db.q("SELECT ru.record_id, u.id, u.unit_no FROM record_units ru JOIN units u ON u.id=ru.unit_id WHERE ru.entity_type=? ORDER BY u.unit_no", (table,)):
+            out.setdefault(r[0], []).append((r[1], r[2]))
+        return out
+
+    def units_of(self, subject_id: Any) -> list[tuple[int, str]]:
+        """[(unit id, 'Unit 1 — Title'), …] of one subject, for the unit picker."""
+        return [(r["id"], f"Unit {r['unit_no']} — {r['title']}") for r in self.db.q("SELECT id, unit_no, title FROM units WHERE subject_id=? ORDER BY unit_no, id", (safe_int(subject_id),))] if safe_int(subject_id) else []
+
+    # ---- logos, photos: copied into the data folder ---------------------------------------------------
+    @property
+    def assets_root(self) -> Path:
+        return self.data_root / "assets"
+
+    def resolve_asset(self, stored: Any) -> Path:
+        """Absolute path of a stored image (relative paths live under the data folder)."""
+        p = Path(str(stored or "")).expanduser()
+        return p if p.is_absolute() else self.data_root / p
+
+    def import_asset(self, src: Any, kind: str = "logo", name: Optional[str] = None) -> str:
+        """Copy an image into <data folder>/assets/<logos|photos>/ and return its path relative to the data folder.
+
+        With a ``name`` the file is a single 'slot' (student_photo, college_logo…) and is replaced; without one a
+        new file is made and nothing is overwritten."""
+        p = self.resolve_asset(src)
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+            raise ValidationError("Choose an existing image file (PNG, JPG, BMP, GIF or WEBP).")
+        if p.stat().st_size > 25 * 1024 * 1024:
+            raise ValidationError("That image is larger than 25 MB.")
+        folder = self.assets_root / ASSET_SUBDIRS.get(kind, "logos")
+        try:
+            inside = self.assets_root.resolve() in p.resolve().parents
+        except OSError:
+            inside = False
+        if inside:                                       # already a copy we made
+            return p.resolve().relative_to(self.data_root.resolve()).as_posix()
+        folder.mkdir(parents=True, exist_ok=True)
+        base, ext = self.safe_name(name or p.stem, 60), p.suffix.lower()
+        target, n = folder / f"{base}{ext}", 1
+        while name is None and target.exists():
+            n += 1
+            target = folder / f"{base} ({n}){ext}"
+        tmp = folder / f".{uuid.uuid4().hex[:8]}.part"
+        try:
+            shutil.copy2(p, tmp)
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        harden_permissions(folder, True)
+        return target.relative_to(self.data_root).as_posix()
+
     # ---- documents: the app keeps its own organised copies ---------------------------------------
     _FILE_CONTEXT = {"assignments": "SELECT subject_id, unit_id FROM assignments WHERE id=?", "exams": "SELECT subject_id, NULL FROM exams WHERE id=?",
                      "marks": "SELECT subject_id, unit_id FROM marks WHERE id=?", "study_sessions": "SELECT subject_id, unit_id FROM study_sessions WHERE id=?",
@@ -3100,20 +3304,26 @@ class Repository:
         p = Path(str(stored or "")).expanduser()
         return p if p.is_absolute() else self.files_root / p
 
-    def file_context(self, entity_type: str, record_id: int) -> tuple[Optional[int], Optional[int]]:
+    def file_context(self, entity_type: str, record_id: int) -> tuple[Optional[int], list[int]]:
+        """(subject id, unit ids) of the record a document is attached to."""
         sql = self._FILE_CONTEXT.get(entity_type)
         r = self.db.one(sql, (record_id,)) if sql else None
-        return (r[0], r[1]) if r else (None, None)
+        sid, uid = (r[0], r[1]) if r else (None, None)
+        uids = self.unit_ids_for(entity_type, record_id) if entity_type in MULTI_UNIT_TABLES else []
+        return sid, uids or ([uid] if uid else [])
 
-    def folder_parts(self, subject_id: Optional[int], unit_id: Optional[int]) -> list[str]:
-        """[Semester, Subject, Unit] folder names for a document ('General' when it belongs to no subject)."""
-        if unit_id and not subject_id:
-            subject_id = self.db.scalar("SELECT subject_id FROM units WHERE id=?", (unit_id,))
+    def folder_parts(self, subject_id: Optional[int], unit_ids: Any = None) -> list[str]:
+        """[Semester, Subject, Unit(s)] folder names for a document ('General' when it belongs to no subject).
+        Several units give one folder named like 'Units 1-3'."""
+        ids = [n for n in (safe_int(u) for u in (unit_ids if isinstance(unit_ids, (list, tuple, set)) else [unit_ids])) if n]
+        if ids and not subject_id:
+            subject_id = self.db.scalar("SELECT subject_id FROM units WHERE id=?", (ids[0],))
         r = self.db.one("SELECT s.name sn, sem.name semn FROM subjects s LEFT JOIN semesters sem ON sem.id=s.semester_id WHERE s.id=?", (subject_id,)) if subject_id else None
         if not r:
             return ["General"]
-        u = self.db.one("SELECT unit_no, title FROM units WHERE id=?", (unit_id,)) if unit_id else None
-        return [self.safe_name(x) for x in (r["semn"] or "No semester", r["sn"], f"Unit {u['unit_no']} - {u['title']}" if u else "General")]
+        units = self.db.q(f"SELECT unit_no, title FROM units WHERE id IN ({','.join('?' * len(ids))})", ids) if ids else []
+        name = f"Unit {units[0]['unit_no']} - {units[0]['title']}" if len(units) == 1 else units_label([u["unit_no"] for u in units], "-") if units else "General"
+        return [self.safe_name(x) for x in (r["semn"] or "No semester", r["sn"], name)]
 
     def store_file(self, src: Path, parts: Sequence[str]) -> tuple[str, int]:
         """Copy ``src`` into Documents/<parts…>/ (never overwriting). Returns (path relative to Documents, size)."""
@@ -3152,10 +3362,12 @@ class Repository:
         copy = self.settings.get_bool("files_copy_default") if copy is None else copy
         if self._exists("SELECT 1 FROM attachments WHERE entity_type=? AND record_id=? AND display_name=? AND size_bytes=?", (entity_type, record_id, name or p.name, p.stat().st_size)):
             raise ValidationError("That file is already attached to this record.")
-        sid, uid = self.file_context(entity_type, record_id)
-        stored, size = self.store_file(p, self.folder_parts(sid, uid)) if copy else (str(p), p.stat().st_size)
-        rid = self.db.run("INSERT INTO attachments(entity_type,record_id,file_path,display_name,category,size_bytes,notes,subject_id,unit_id,managed) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                          (entity_type, record_id, stored, name or p.name, category, size, notes, sid, uid, 1 if copy else 0))
+        sid, uids = self.file_context(entity_type, record_id)
+        stored, size = self.store_file(p, self.folder_parts(sid, uids)) if copy else (str(p), p.stat().st_size)
+        with self.db.transaction():
+            rid = self.db.conn.execute("INSERT INTO attachments(entity_type,record_id,file_path,display_name,category,size_bytes,notes,subject_id,unit_id,managed) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                       (entity_type, record_id, stored, name or p.name, category, size, notes, sid, uids[0] if uids else None, 1 if copy else 0)).lastrowid
+            self._write_units("attachments", rid, uids)
         self.bus.notify("attachments")
         return rid
 
@@ -3167,11 +3379,14 @@ class Repository:
         if r["managed"]:
             raise ValidationError("This file is already stored in the app's Documents folder.")
         p = self._check_file(r["file_path"])
-        sid, uid = r["subject_id"], r["unit_id"]
+        sid, uids = r["subject_id"], self.unit_ids_for("attachments", attachment_id) or ([r["unit_id"]] if r["unit_id"] else [])
         if not sid and r["entity_type"] != "general":
-            sid, uid = self.file_context(r["entity_type"], r["record_id"])
-        stored, size = self.store_file(p, self.folder_parts(sid, uid))
-        self.db.run("UPDATE attachments SET file_path=?, size_bytes=?, managed=1, subject_id=COALESCE(subject_id,?), unit_id=COALESCE(unit_id,?) WHERE id=?", (stored, size, sid, uid, attachment_id))
+            sid, uids = self.file_context(r["entity_type"], r["record_id"])
+        stored, size = self.store_file(p, self.folder_parts(sid, uids))
+        with self.db.transaction():
+            self.db.conn.execute("UPDATE attachments SET file_path=?, size_bytes=?, managed=1, subject_id=COALESCE(subject_id,?), unit_id=COALESCE(unit_id,?) WHERE id=?", (stored, size, sid, uids[0] if uids else None, attachment_id))
+            if uids:
+                self._write_units("attachments", attachment_id, uids)
         self.bus.notify("attachments")
         return stored
 
@@ -3456,6 +3671,8 @@ def _memoized(fn: Callable) -> Callable:
             self._memo_token = token
         key = (fn.__name__, _freeze(args), _freeze(kwargs))
         if key not in self._memo_cache:
+            if len(self._memo_cache) >= 256:
+                self._memo_cache.clear()                      # bounded: never grows without limit
             self._memo_cache[key] = fn(self, *args, **kwargs)
         return copy.deepcopy(self._memo_cache[key])        # callers may modify what they get
     return wrapper
@@ -3966,6 +4183,7 @@ class AppCore:
         self.bus = ChangeBus()
         self.repo = Repository(self.db, self.settings, self.bus)
         self.repo.files_root = self.files_root
+        self.repo.data_root = self.dir
         self.backups = BackupManager(self.db_path.parent / "backups")
         self.repo.snapshot_hook = lambda reason: self.backups.create(self.db, kind="safety", reason=reason)
         self.analytics = Analytics(self.repo)
@@ -4153,7 +4371,7 @@ SECTION_COLUMNS: dict[str, list[tuple[str, str, float, str]]] = {
     "assignments": [("no", "No.", 0.6, "l"), ("title", "Assignment", 3.0, "l"), ("subject", "Subject", 2.2, "l"), ("type", "Type", 1.1, "l"),
                     ("deadline", "Deadline", 1.3, "l"), ("submitted", "Submitted", 1.3, "l"), ("status", "Status", 1.4, "l"),
                     ("priority", "Priority", 0.9, "l"), ("marks", "Marks", 0.9, "c")],
-    "exams": [("title", "Examination", 2.6, "l"), ("subject", "Subject", 2.2, "l"), ("type", "Type", 1.5, "l"), ("date", "Date", 1.2, "l"),
+    "exams": [("title", "Examination", 2.6, "l"), ("subject", "Subject", 2.2, "l"), ("units", "Units covered", 1.8, "l"), ("type", "Type", 1.5, "l"), ("date", "Date", 1.2, "l"),
               ("marks", "Marks", 0.9, "c"), ("pct", "%", 0.7, "r"), ("grade", "Grade", 0.7, "c"), ("result", "Result", 0.9, "l"),
               ("attempt", "Attempt", 0.7, "c"), ("prep", "Preparation", 1.2, "l"), ("venue", "Venue", 1.2, "l")],
     "assessments": [("date", "Date", 1.2, "l"), ("title", "Title", 2.4, "l"), ("type", "Type", 1.5, "l"), ("subject", "Subject", 2.2, "l"),
@@ -4592,12 +4810,14 @@ class ReportEngine:
         self.rng = (cfg.date_from or None, cfg.date_to or None)
         self.today = repo.today()
         self.logo: Optional[Any] = None   # decoded once, reused on every page header
-        if cfg.branding and cfg.logo_path:
+        logo_ref = cfg.logo_path or repo.settings.get("report_logo")
+        self.logo_file = str(repo.resolve_asset(logo_ref)) if logo_ref else ""
+        if cfg.branding and self.logo_file:
             try:
-                self.logo = ImageReader(cfg.logo_path)
+                self.logo = ImageReader(self.logo_file)
                 self.logo.getSize()
             except Exception as exc:
-                self.warnings.append(f"The logo could not be used ({Path(cfg.logo_path).name}); the report was created without it. ({exc})")
+                self.warnings.append(f"The logo could not be used ({Path(self.logo_file).name}); the report was created without it. ({exc})")
                 self.logo = None
         self._make_styles()
         if self.fonts.limited:
@@ -4780,7 +5000,7 @@ class ReportEngine:
         t = Table([[self.P(k, "kl"), self.P(v, "body")] for k, v in pairs], colWidths=[self.frame_w * 0.27, self.frame_w * 0.73])
         t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), 0.35, rl_colors.HexColor("#D5DDE9")),
                                ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5), ("LEFTPADDING", (0, 0), (-1, -1), 3)]))
-        photo = p.get("photo_path")
+        photo = str(self.repo.resolve_asset(p.get("photo_path"))) if p.get("photo_path") else ""
         if photo and Path(photo).is_file():
             try:
                 iw, ih = ImageReader(photo).getSize()
@@ -4928,7 +5148,7 @@ class ReportEngine:
         self.counts["exams"] = len(rows)
         if not rows:
             return self.message("No examinations in the selected scope.")
-        return self.table("exams", [{"title": r["title"], "subject": r["subject"], "type": r["exam_type"], "date": self._date(r["exam_date"]), "marks": r["score"],
+        return self.table("exams", [{"title": r["title"], "subject": r["subject"], "units": r.get("units_text", ""), "type": r["exam_type"], "date": self._date(r["exam_date"]), "marks": r["score"],
                                      "pct": "" if r["pct"] is None else f"{r['pct']:.1f}%", "grade": r["grade"], "result": r["result"], "attempt": r["attempt_no"],
                                      "prep": r["prep_status"], "venue": r["venue"]} for r in rows])
 
@@ -5104,7 +5324,7 @@ class ReportEngine:
             w, h = max_h * iw / ih, max_h
             if w > self.frame_w * 0.6:
                 w, h = self.frame_w * 0.6, self.frame_w * 0.6 * ih / iw
-            img = RLImage(self.cfg.logo_path, width=w, height=h)
+            img = RLImage(self.logo_file, width=w, height=h)
             img.hAlign = "LEFT"
             return img
         except Exception as exc:
@@ -5253,9 +5473,9 @@ def generate_report(core: "AppCore", cfg: ReportConfig, out_path: Path | str, pr
 #     (thin by design: all rules, filtering, sorting and validation live in the tested code above)
 # ════════════════════════════════════════════════════════════════════════════
 try:
-    from PySide6.QtCore import (QAbstractTableModel, QByteArray, QtMsgType, qInstallMessageHandler, QDate, QEasingCurve, QEvent, QLockFile, QObject, QParallelAnimationGroup, QPropertyAnimation, QRect,
+    from PySide6.QtCore import (QAbstractTableModel, QByteArray, QtMsgType, qInstallMessageHandler, QDate, QEasingCurve, QEvent, QLockFile, QMimeData, QObject, QParallelAnimationGroup, QPropertyAnimation, QRect,
                                 Qt, QThread, QTimer, QUrl, QVariantAnimation, Signal)
-    from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
+    from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut, QTextCharFormat
     from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCalendarWidget, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                    QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
@@ -5333,7 +5553,7 @@ def make_label(text: str = "", name: str = "", wrap: bool = False) -> "QLabel":
 
 
 def make_button(text: str, slot: Optional[Callable] = None, kind: str = "", tip: str = "") -> "QPushButton":
-    b = QPushButton(text)
+    b = QPushButton(mn(text))
     if kind:
         b.setObjectName(kind)
     if tip:
@@ -5344,7 +5564,7 @@ def make_button(text: str, slot: Optional[Callable] = None, kind: str = "", tip:
 
 
 def add_action(menu: "QMenu", text: str, fn: Callable, checkable: bool = False, checked: bool = False, enabled: bool = True) -> "QAction":
-    act = menu.addAction(text)
+    act = menu.addAction(mn(text))
     act.setEnabled(enabled)
     if checkable:
         act.setCheckable(True)
@@ -5827,6 +6047,53 @@ class RecordTableModel(QAbstractTableModel):
 
 
 # ---- dialogs: record form ------------------------------------------------------------------------------------
+class UnitPicker(QWidget):
+    """Tick one or more units of the chosen subject — an exam may cover Units 1–2, a PDF may combine Units 3–4."""
+
+    changed = Signal()
+
+    def __init__(self, repo: "Repository", parent: Any = None) -> None:
+        super().__init__(parent)
+        self.repo = repo
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.list = QListWidget()
+        self.list.setMinimumHeight(S(104))
+        self.list.setMaximumHeight(S(190))
+        self.list.itemChanged.connect(lambda _i: self.changed.emit())
+        lay.addWidget(self.list)
+        row = QHBoxLayout()
+        self.hint = make_label("", "Muted", True)
+        row.addWidget(self.hint, 1)
+        row.addWidget(make_button("All", lambda: self._set_all(True), tip="Tick every unit"))
+        row.addWidget(make_button("None", lambda: self._set_all(False), tip="Clear the ticks"))
+        lay.addLayout(row)
+
+    def load(self, subject_id: Any, checked: Sequence[int] = ()) -> None:
+        want = {safe_int(c) for c in checked}
+        units = self.repo.units_of(subject_id)
+        self.list.blockSignals(True)
+        self.list.clear()
+        for uid, label in units:
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, uid)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if uid in want else Qt.CheckState.Unchecked)
+            self.list.addItem(it)
+        self.list.blockSignals(False)
+        self.list.setEnabled(bool(units))
+        self.hint.setText("" if units else "Choose a subject first." if not safe_int(subject_id) else "This subject has no units yet — add them under Subjects ▸ Units.")
+        self.changed.emit()
+
+    def value(self) -> list[int]:
+        return [safe_int(self.list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.list.count()) if self.list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _set_all(self, on: bool) -> None:
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+
 class CalendarPickDialog(QDialog):
     """Month calendar: double-click or Enter selects a date."""
 
@@ -5974,7 +6241,7 @@ class GroupDelegate(QStyledItemDelegate):
         f.setBold(True)
         painter.setFont(f)
         painter.drawText(rect.adjusted(10 + 22 * level, 0, -8, 0), A_L,
-                         f"{'▸' if info['collapsed'] else '▾'}  {info['title']}      {info['count']} {self.plural if info['count'] != 1 else self.plural.rstrip('s')}")
+                         f"{'▸' if info['collapsed'] else '▾'}  {info['title']}      {info['count']} {'item' if info['count'] == 1 else 'items'}")
         painter.restore()
 
     def sizeHint(self, option: Any, index: Any) -> Any:
@@ -6024,7 +6291,7 @@ class RecordDialog(QDialog):
             vb.addLayout(grid)
         vb.addStretch(1)
         for f in self.ent.fields:  # dependent drop-downs follow their parent
-            if f.kind == "fk" and f.parent in self.widgets:
+            if f.kind in ("fk", "units") and f.parent in self.widgets:
                 self.widgets[f.parent].currentIndexChanged.connect(lambda _i, ff=f: self._reload_fk(ff))
         self._auto_last: dict[str, str] = {}
         for src, dst, col in self.ent.autofill:           # e.g. choosing a subject fills its faculty
@@ -6083,6 +6350,9 @@ class RecordDialog(QDialog):
                 first = False
 
     def _initial(self, f: Field) -> Any:
+        if f.kind == "units":
+            d = self.defaults
+            return list((self.record or {}).get("unit_ids") or d.get("units") or ([d["unit_id"]] if d.get("unit_id") else []))
         if self.record is not None and f.key in self.record:
             return self.record[f.key]
         if f.key in self.defaults:
@@ -6092,6 +6362,11 @@ class RecordDialog(QDialog):
         return f.default
 
     def _make(self, f: Field) -> Any:
+        if f.kind == "units":
+            w = UnitPicker(self.ctx.repo)
+            parent = self.widgets.get(f.parent)
+            w.load(parent.currentData() if parent is not None else (self.record or {}).get("subject_id"), self._initial(f))
+            return w
         v = self._initial(f)
         if f.kind == "long":
             w = QPlainTextEdit(str(v or ""))
@@ -6153,12 +6428,18 @@ class RecordDialog(QDialog):
         combo.blockSignals(False)
 
     def _reload_fk(self, f: Field) -> None:
+        if f.kind == "units":
+            w = self.widgets[f.key]
+            w.load(self.widgets[f.parent].currentData(), w.value())        # units of another subject drop out
+            return
         self._fill_fk(self.widgets[f.key], f, None)
 
     def _field(self, key: str) -> Field:
         return next(f for f in self.ent.fields if f.key == key)
 
     def _read(self, w: Any, f: Field) -> Any:
+        if f.kind == "units":
+            return w.value()
         if f.kind == "long":
             return w.toPlainText()
         if f.kind in ("date", "color"):
@@ -6215,9 +6496,10 @@ class EntityPage(QWidget):
     DENSITY_ROW = {"Compact": 24, "Comfortable": 32, "Spacious": 42}
 
     def __init__(self, ctx: UiContext, table: str, *, fixed: Optional[Callable[[dict], bool]] = None, tid: str = "",
-                 defaults: Optional[dict] = None, extra: Optional[Sequence[tuple[str, Callable]]] = None, parent: Any = None) -> None:
+                 defaults: Optional[dict] = None, extra: Optional[Sequence[tuple[str, Callable]]] = None, activate: Optional[Callable] = None, parent: Any = None) -> None:
         super().__init__(parent)
         self.ctx, self.ent, self.fixed, self.defaults, self.extra = ctx, ENTITIES[table], fixed, defaults or {}, list(extra or [])
+        self.activate = activate                  # what Enter / double-click does (default: edit)
         self.prefs = TablePrefs(ctx.settings, tid or table)
         self.rs: Optional[RowSet] = None
         self._grouped = False
@@ -6307,7 +6589,7 @@ class EntityPage(QWidget):
         self.view.verticalHeader().setVisible(False)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._row_menu)
-        self.view.activated.connect(lambda i: None if self._is_header(i) else self.edit_selected())   # Enter and double-click (one path: never opens twice)
+        self.view.activated.connect(lambda i: None if self._is_header(i) else (self.activate(self) if self.activate else self.edit_selected()))   # Enter and double-click (one path: never opens twice)
         hh = self.view.horizontalHeader()
         hh.setSectionsMovable(True)
         hh.setSectionsClickable(True)
@@ -6406,6 +6688,12 @@ class EntityPage(QWidget):
         self.prefs.d["collapsed"] = []
         self.prefs.save()
         self._apply()
+
+    def release(self) -> None:
+        if self.rs is not None:
+            self.model.set_rowset(RowSet(self.ent.columns, []), [])
+            self.rs = None
+            self.dirty = True
 
     def _is_header(self, index: Any) -> bool:
         return bool(index.isValid() and index.row() < len(self.model.rows) and self.model.rows[index.row()].get("_hdr"))
@@ -6808,6 +7096,250 @@ class EntityPage(QWidget):
 
 
 # ---- helper dialogs ----------------------------------------------------------------------------------------------------
+def _square_icon_image(img: "QImage", side: int = 256) -> "QImage":
+    img = img.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    canvas = QImage(side, side, QImage.Format.Format_ARGB32)
+    canvas.fill(0)
+    p = QPainter(canvas)
+    p.drawImage((side - img.width()) // 2, (side - img.height()) // 2, img)
+    p.end()
+    return canvas
+
+
+def import_app_logo(core: "AppCore", src: Any) -> Path:
+    """Make any picture the app logo: saved as <data folder>/assets/app_logo.png (at most 512 px)."""
+    img = QImage(str(src))
+    if img.isNull():
+        raise ValidationError("That file is not a readable image (PNG, JPG, BMP, GIF or WEBP).")
+    if max(img.width(), img.height()) > 512:
+        img = img.scaled(512, 512, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    dest = core.dir / "assets" / APP_LOGO_PNG
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{uuid.uuid4().hex[:8]}.png")
+    if not img.save(str(tmp), "PNG"):
+        tmp.unlink(missing_ok=True)
+        raise ValidationError("The logo could not be saved.")
+    os.replace(tmp, dest)
+    return dest
+
+
+def import_app_icon(core: "AppCore", src: Any) -> Path:
+    """Make a picture (or a ready-made .ico) the window icon: saved as <data folder>/assets/app_logo.ico."""
+    src = Path(src)
+    img = QImage(str(src))
+    if img.isNull():
+        raise ValidationError("That file is not a readable image or icon.")
+    dest = core.dir / "assets" / APP_ICON_ICO
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{uuid.uuid4().hex[:8]}.ico")
+    try:
+        if src.suffix.lower() == ".ico":
+            shutil.copy2(src, tmp)
+        elif not _square_icon_image(img).save(str(tmp), "ICO"):
+            raise ValidationError("An .ico could not be created from that picture on this computer. Choose a ready-made .ico file instead.")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def open_in_browser(path: Any) -> bool:
+    """Show a file in the default web browser (PDFs, images and text open right there)."""
+    p = Path(path).resolve()
+    try:
+        if webbrowser.open(p.as_uri()):
+            return True
+    except Exception:
+        LOG.debug("webbrowser failed", exc_info=True)
+    return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
+
+
+class PreviewDialog(QDialog):
+    """Look inside a document without leaving the app: images, PDFs and text files; anything else opens in the browser."""
+
+    TEXT_EXTS = {".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".html", ".htm", ".ini"}
+    IMAGE_VIEW = IMAGE_EXTS | {".ico", ".svg"}
+
+    def __init__(self, path: Any, title: str = "", parent: Any = None) -> None:
+        super().__init__(parent)
+        self.path = Path(path)
+        self.setWindowTitle(f"Preview — {title or self.path.name}")
+        fit_dialog(self, 1000, 780, 560, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(make_label(title or self.path.name, "DialogTitle"))
+        lay.addWidget(make_label(str(self.path), "Muted", True))
+        self.view = self._build()
+        lay.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        for text, fn in (("Open in browser", self.in_browser), ("Open with default app", self.external), ("Show folder", self.reveal)):
+            row.addWidget(make_button(text, fn))
+        row.addStretch(1)
+        row.addWidget(make_button("Close", self.accept, "Primary"))
+        lay.addLayout(row)
+
+    @staticmethod
+    def _message(text: str) -> "QLabel":
+        lab = make_label(text, "EmptyState", True)
+        lab.setAlignment(A_C)
+        return lab
+
+    def _build(self) -> Any:
+        ext = self.path.suffix.lower()
+        try:
+            if not self.path.is_file():
+                return self._message("This file has been moved or deleted.")
+            if ext in self.IMAGE_VIEW:
+                pm = QPixmap(str(self.path))
+                if pm.isNull():
+                    return self._message("This image could not be read.")
+                label = QLabel()
+                label.setAlignment(A_C)
+                label.setPixmap(pm if pm.width() <= S(940) else pm.scaledToWidth(S(940), Qt.TransformationMode.SmoothTransformation))
+                area = QScrollArea()
+                area.setWidgetResizable(True)
+                area.setWidget(label)
+                return area
+            if ext == ".pdf":
+                try:
+                    from PySide6.QtPdf import QPdfDocument
+                    from PySide6.QtPdfWidgets import QPdfView
+                    doc = QPdfDocument(self)
+                    doc.load(str(self.path))
+                    if doc.pageCount() <= 0:
+                        return self._message("This PDF could not be shown here.\n\nUse “Open in browser”.")
+                    view = QPdfView(self)
+                    view.setDocument(doc)
+                    view.setPageMode(QPdfView.PageMode.MultiPage)
+                    view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+                    self._doc = doc
+                    return view
+                except Exception:
+                    LOG.info("Built-in PDF preview unavailable", exc_info=True)
+                    return self._message("The built-in PDF viewer is not available on this computer.\n\nUse “Open in browser”.")
+            if ext in self.TEXT_EXTS:
+                box = QPlainTextEdit()
+                box.setReadOnly(True)
+                with open(self.path, "rb") as fh:
+                    data = fh.read(2_000_000)
+                box.setPlainText(data.decode("utf-8", errors="replace") + ("\n\n… (only the first 2 MB are shown)" if self.path.stat().st_size > 2_000_000 else ""))
+                f = QFont("Consolas")
+                f.setStyleHint(QFont.StyleHint.Monospace)
+                box.setFont(f)
+                return box
+        except Exception:
+            LOG.exception("Preview failed for %s", self.path)
+            return self._message("This file could not be previewed here.\n\nUse “Open in browser”.")
+        return self._message(f"There is no built-in preview for {ext or 'this kind of'} files.\n\nUse “Open in browser” or “Open with default app”.")
+
+    def in_browser(self) -> None:
+        if not open_in_browser(self.path):
+            tell(self, "Could not open the browser", "Your default browser could not be started.")
+
+    def external(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path)))
+
+    def reveal(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path.parent)))
+
+
+_OWN_CLIP = {"set": False}
+
+
+def release_clipboard() -> None:
+    """Qt can crash the program's exit while the clipboard still holds a Python-created QMimeData, so whatever
+    StudySpace put there as a file is taken off the clipboard when the application quits."""
+    if _OWN_CLIP["set"]:
+        _OWN_CLIP["set"] = False
+        QApplication.clipboard().clear()
+
+
+def put_file_on_clipboard(path: Any) -> None:
+    """Copy a file itself (not just its name) to the clipboard, so Ctrl+V in a chat attaches it."""
+    md = QMimeData()
+    md.setText(str(path))
+    md.setUrls([QUrl.fromLocalFile(str(path))])
+    QApplication.clipboard().setMimeData(md)
+    _OWN_CLIP["set"] = True
+    app = QApplication.instance()
+    if not getattr(app, "_clip_guard", False):
+        app.aboutToQuit.connect(release_clipboard)
+        app._clip_guard = True
+
+
+class WhatsAppShareDialog(QDialog):
+    """Share a PDF (or any file) on WhatsApp WITHOUT any WhatsApp API: the file's path is copied, a wa.me chat is
+    opened, and the student attaches the document by hand. StudySpace never sends anything by itself."""
+
+    def __init__(self, ctx: "UiContext", path: Any, title: str = "", parent: Any = None) -> None:
+        super().__init__(parent)
+        self.ctx, self.path = ctx, Path(path)
+        self.title = title or self.path.name
+        self.setWindowTitle("Share on WhatsApp")
+        fit_dialog(self, 660, 700, 480, 520)
+        outer, lay = dialog_layouts(self)
+        lay.addWidget(make_label("Share on WhatsApp", "PageTitle"))
+        size = f"{self.path.stat().st_size / 1024:,.0f} KB" if self.path.is_file() else "file not found"
+        lay.addWidget(make_label(f"{self.path.name}   ·   {size}", "SectionTitle"))
+        lay.addWidget(make_label(str(self.path.parent), "Muted", True))
+        self.status = make_label("", "BannerGood", True)
+        lay.addWidget(self.status)
+        card, cl = make_card()
+        cl.addWidget(make_label("Step 1  ·  Open the chat", "SectionTitle"))
+        cl.addWidget(make_label("Your number (with country code) is only used to open a chat with yourself — nothing is sent.", "Muted", True))
+        row = QHBoxLayout()
+        self.number = QLineEdit(ctx.settings.get("whatsapp_number"))
+        self.number.setPlaceholderText("+91 98765 43210")
+        self.number.setToolTip("Your WhatsApp number with the country code. It is remembered for next time.")
+        row.addWidget(self.number, 1)
+        row.addWidget(make_button("Message myself", lambda: self.open_chat(True), "Primary", tip="Open a WhatsApp chat with your own number"))
+        row.addWidget(make_button("Choose a contact…", lambda: self.open_chat(False), tip="Open WhatsApp and pick any contact or group"))
+        cl.addLayout(row)
+        lay.addWidget(card)
+        for n, title, body in ((2, "Attach the document", "In WhatsApp click the paper-clip (＋) beside the message box and choose “Document”."),
+                               (3, "Pick the PDF", "In the file window press Ctrl+V to paste the path, press Enter, then press Send. (Or use “Show file”, then drag the PDF into the chat.)")):
+            c2, l2 = make_card()
+            l2.addWidget(make_label(f"Step {n}  ·  {title}", "SectionTitle"))
+            l2.addWidget(make_label(body, "Muted", True))
+            lay.addWidget(c2)
+        lay.addWidget(make_label("StudySpace never sends anything itself: WhatsApp opens in your browser or the WhatsApp app and you press Send.", "Muted", True))
+        row2 = QHBoxLayout()
+        for text, fn, tip in (("Copy path again", self.copy_path, "Put the file path back on the clipboard"), ("Copy the file itself", self.copy_file, "Then press Ctrl+V inside the chat to attach it directly"),
+                              ("Show file", self.reveal, "Open the folder so you can drag the PDF into WhatsApp")):
+            row2.addWidget(make_button(text, fn, tip=tip))
+        row2.addStretch(1)
+        row2.addWidget(make_button("Done", self.accept, "Primary"))
+        outer.addLayout(row2)
+        self.copy_path(quiet=True)
+
+    def copy_path(self, quiet: bool = False) -> None:
+        QApplication.clipboard().setText(str(self.path))
+        self.status.setText("✓  The file path is copied to the clipboard — you will paste it in step 3.")
+        if not quiet:
+            self.ctx.toast("File path copied.")
+
+    def copy_file(self) -> None:
+        put_file_on_clipboard(self.path)
+        self.status.setText("✓  The file itself is on the clipboard: open the chat and press Ctrl+V to attach it.")
+
+    def reveal(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path.parent)))
+
+    def open_chat(self, myself: bool) -> None:
+        number = None
+        if myself:
+            number = normalize_whatsapp_number(self.number.text(), self.ctx.settings.get("whatsapp_cc"))
+            if not number:
+                tell(self, "Your number is needed", "Type your WhatsApp number with the country code, for example +91 98765 43210, then press “Message myself”.")
+                self.number.setFocus()
+                return
+            self.ctx.settings.set("whatsapp_number", self.number.text().strip())
+        self.copy_path(quiet=True)                       # the clipboard must hold the path when WhatsApp is ready
+        if not QDesktopServices.openUrl(QUrl(whatsapp_link(number, whatsapp_message(self.title)))):
+            tell(self, "Could not open WhatsApp", "Your browser could not be started. Open WhatsApp yourself, then follow steps 2 and 3.")
+            return
+        self.status.setText("✓  WhatsApp is opening — when the chat is ready go to step 2. The file path is on the clipboard.")
+
+
 class AttachmentsDialog(QDialog):
     """Files attached to one record. Only references are stored — files stay where they are."""
 
@@ -6819,10 +7351,10 @@ class AttachmentsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(make_label(f"Files linked to this {ENTITIES[table].singular.lower()}", "DialogTitle"))
         self.list = QListWidget()
-        self.list.itemDoubleClicked.connect(lambda _i: self.open_file())
+        self.list.itemDoubleClicked.connect(lambda _i: self.preview())
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
-        for text, fn, kind in (("Add file…", self.add_file, "Primary"), ("Open", self.open_file, ""), ("Remove link", self.remove, "Danger")):
+        for text, fn, kind in (("Add file…", self.add_file, "Primary"), ("Preview", self.preview, ""), ("In browser", self.browser, ""), ("Open", self.open_file, ""), ("Remove link", self.remove, "Danger")):
             row.addWidget(make_button(text, fn, kind))
         row.addStretch(1)
         row.addWidget(make_button("Close", self.accept))
@@ -6851,6 +7383,20 @@ class AttachmentsDialog(QDialog):
         a = self._current()
         if a and a["exists"]:
             QDesktopServices.openUrl(QUrl.fromLocalFile(a["abs_path"]))
+        elif a:
+            tell(self, "File not found", "This file has been moved or deleted. Remove the entry and attach it again.")
+
+    def preview(self) -> None:
+        a = self._current()
+        if a and a["exists"]:
+            PreviewDialog(a["abs_path"], a["display_name"], self).exec()
+        elif a:
+            tell(self, "File not found", "This file has been moved or deleted. Remove the entry and attach it again.")
+
+    def browser(self) -> None:
+        a = self._current()
+        if a and a["exists"]:
+            open_in_browser(a["abs_path"])
         elif a:
             tell(self, "File not found", "This file has been moved or deleted. Remove the entry and attach it again.")
 
@@ -7102,6 +7648,9 @@ class Page(QWidget):
 
     def mark_dirty(self) -> None:
         self.dirty = True
+
+    def release(self) -> None:
+        """Give back memory held for display while the page is not in use; it reloads when shown again."""
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -7488,7 +8037,7 @@ class TabsPage(Page):
         self.tabs = QTabWidget()
         self.children_ = [w for _, w in tabs]
         for label, w in tabs:
-            self.tabs.addTab(w, label)
+            self.tabs.addTab(w, mn(label))
         self.tabs.currentChanged.connect(lambda _i: (self.refresh(), fade_in(self.tabs.currentWidget(), 170)))
         lay.addWidget(self.tabs, 1)
 
@@ -7496,6 +8045,12 @@ class TabsPage(Page):
         w = self.tabs.currentWidget()
         if hasattr(w, "refresh"):
             w.refresh()
+
+    def release(self) -> None:
+        for i in range(self.tabs.count()):
+            if hasattr(self.tabs.widget(i), "release"):
+                self.tabs.widget(i).release()
+        self.dirty = True
 
 
 class StructurePage(TabsPage):
@@ -8300,6 +8855,27 @@ def make_resources_page(ctx: UiContext) -> TabsPage:
         for r in page.selected_rows()[:1]:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(r["abs_path"]).parent)))
 
+    def preview(page: "EntityPage") -> None:
+        for r in page.selected_rows()[:1]:
+            if r["exists"] == "Yes":
+                PreviewDialog(r["abs_path"], r["display_name"], page).exec()
+            else:
+                tell(page, "File not found", "That file has been moved or deleted.")
+
+    def browser(page: "EntityPage") -> None:
+        for r in page.selected_rows()[:1]:
+            if r["exists"] == "Yes":
+                open_in_browser(r["abs_path"])
+            else:
+                tell(page, "File not found", "That file has been moved or deleted.")
+
+    def share(page: "EntityPage") -> None:
+        for r in page.selected_rows()[:1]:
+            if r["exists"] == "Yes":
+                WhatsAppShareDialog(ctx, r["abs_path"], r["display_name"], page).exec()
+            else:
+                tell(page, "File not found", "That file has been moved or deleted.")
+
     def copy_in(page: "EntityPage") -> None:
         n = 0
         for r in page.selected_rows():
@@ -8313,7 +8889,8 @@ def make_resources_page(ctx: UiContext) -> TabsPage:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(ctx.repo.files_root)))
     return TabsPage(ctx, "Notes & documents", "Your notes, and your documents. Files you add are copied into the app's Documents folder, organised by semester, subject and unit.",
                     [("Notes", EntityPage(ctx, "notes")),
-                     ("Documents & files", EntityPage(ctx, "attachments", extra=[("Open file", open_file), ("Show folder", reveal), ("Copy into app folder", copy_in), ("Open Documents folder", docs_folder)]))])
+                     ("Documents & files", EntityPage(ctx, "attachments", activate=preview, extra=[("Preview", preview), ("Open in browser", browser), ("Share on WhatsApp…", share), ("Open file (default app)", open_file),
+                                                                                                    ("Show folder", reveal), ("Copy into app folder", copy_in), ("Open Documents folder", docs_folder)]))])
 
 
 # ---- analytics ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -8532,7 +9109,7 @@ class ReportsPage(Page):
         self.notes.setPlaceholderText("Optional remarks printed at the end of the report")
         self.notes.setMaximumHeight(80)
         def group(title: str, rows: Sequence[tuple[str, Any]]) -> "QGroupBox":
-            g = QGroupBox(title)
+            g = QGroupBox(mn(title))
             f = QFormLayout(g)
             for lab, w in rows:
                 f.addRow(lab, w) if lab else f.addRow(w)
@@ -8571,7 +9148,8 @@ class ReportsPage(Page):
         self.btn_plan = make_button("Preview settings", self.plan)
         self.btn_prev = make_button("Open preview PDF", lambda: self.generate(True))
         self.btn_gen = make_button("Generate PDF…", lambda: self.generate(False), "Primary")
-        for b in (self.btn_plan, self.btn_prev, self.btn_gen):
+        self.btn_share = make_button("Share on WhatsApp…", lambda: self.generate(False, share=True), tip="Create the PDF, copy its path and open WhatsApp")
+        for b in (self.btn_plan, self.btn_prev, self.btn_gen, self.btn_share):
             row.addWidget(b)
         row.addStretch(1)
         row.addWidget(make_button("Save preset…", self.save_preset))
@@ -8620,7 +9198,9 @@ class ReportsPage(Page):
     def _pick_logo(self) -> None:
         p, _ = QFileDialog.getOpenFileName(self, "Logo", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif)")
         if p:
-            self.logo.setText(p)
+            stored = self.ctx.guard(self, lambda: self.ctx.repo.import_asset(p, "logo", "report_logo"))      # a copy is kept in the data folder
+            if stored:
+                self.logo.setText(stored)
 
     def columns(self) -> None:
         cfg = self.read()
@@ -8720,6 +9300,12 @@ class ReportsPage(Page):
             self._kind_changed()
             self.generate(False)
 
+    def _share_file(self, path: Any, title: str = "") -> None:
+        if Path(path).is_file():
+            WhatsAppShareDialog(self.ctx, path, title, self).exec()
+        else:
+            tell(self, "File not found", "That report has been moved or deleted.")
+
     def _open_report(self, path: str) -> None:
         if Path(path).exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
@@ -8732,6 +9318,9 @@ class ReportsPage(Page):
         items = [i for i in items if isinstance(i, dict) and i.get("path")] if isinstance(items, list) else []
         if not items:
             menu.addAction("No reports yet").setEnabled(False)
+        else:
+            add_action(menu, "Share the latest report on WhatsApp…", lambda p=items[0]["path"], t=items[0].get("title", ""): self._share_file(p, t))
+            menu.addSeparator()
         for it in items[:8]:
             add_action(menu, f"{it.get('title', 'Report')}   ·   {it.get('pages', '?')} p   ·   {it.get('when', '')}", lambda p=it["path"]: self._open_report(p))
         menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
@@ -8744,10 +9333,13 @@ class ReportsPage(Page):
         box.setInformativeText(str(res["path"]))
         open_b = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
         show_b = box.addButton("Show in folder", QMessageBox.ButtonRole.ActionRole)
+        wa_b = box.addButton("Share on WhatsApp…", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
-        if clicked is open_b:
+        if clicked is wa_b:
+            self._share_file(res["path"], "")
+        elif clicked is open_b:
             QDesktopServices.openUrl(QUrl.fromLocalFile(res["path"]))
         elif clicked is show_b:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(res["path"]).parent)))
@@ -8757,7 +9349,7 @@ class ReportsPage(Page):
         self.ctx.settings.set_many({"recent_reports": push_recent(self.ctx.settings.get_json("recent_reports", []), entry), "last_report_dir": str(Path(res["path"]).parent)})
 
     def _busy(self, busy: bool) -> None:
-        for b in (self.btn_plan, self.btn_prev, self.btn_gen):
+        for b in (self.btn_plan, self.btn_prev, self.btn_gen, self.btn_share):
             b.setEnabled(not busy)
         self.progress.setVisible(busy)
         if busy:
@@ -8790,7 +9382,7 @@ class ReportsPage(Page):
             self.summary.setPlainText("\n".join(lines + [""] + [f"⚠ {w}" for w in warns]))
         self.run_task(job, done, on_fail=lambda m: (self._busy(False), tell(self, "Preview failed", m, True)))
 
-    def generate(self, preview: bool) -> None:
+    def generate(self, preview: bool, share: bool = False) -> None:
         cfg = self.read()
         try:
             cfg.validate()
@@ -8822,7 +9414,10 @@ class ReportsPage(Page):
             else:
                 self._remember(res, cfg)
                 self.ctx.toast(f"Report saved — {res['pages']} page(s).")
-                self._ready_dialog(res)
+                if share:
+                    self._share_file(res["path"], cfg.title or REPORT_KINDS[cfg.kind][0])
+                else:
+                    self._ready_dialog(res)
         self.run_task(job, done, lambda p, m: (self.progress.setValue(p), self.status.setText(m)),
                       lambda m: (self._busy(False), self.status.setText(f"Failed: {m}"), tell(self, "The report could not be created", f"{m}\n\nNo partial file was left behind.", True)))
 
@@ -8851,12 +9446,12 @@ class SettingsPage(Page):
             hl.setContentsMargins(0, 12, 0, 12)
             hl.addWidget(grid)
             hl.addStretch(1)
-            self.tabs.addTab(scroll_page(holder), name)
+            self.tabs.addTab(scroll_page(holder), mn(name))
         outer.addWidget(self.tabs, 1)
         self._build()
 
     def _group(self, title: str, rows: Sequence[tuple[str, Any]]) -> "QGroupBox":
-        g = QGroupBox(title)
+        g = QGroupBox(mn(title))
         f = QFormLayout(g)
         for lab, w in rows:
             f.addRow(lab, w) if lab else f.addRow(w)
@@ -8913,7 +9508,7 @@ class SettingsPage(Page):
         sec_rows = []
         for key, label, *_r in NAV:
             if key in OPTIONAL_PAGES:
-                cb = QCheckBox(label)
+                cb = QCheckBox(mn(label))
                 cb.setChecked(key not in hidden)
                 cb.toggled.connect(lambda on, k=key: self._toggle_section(k, on))
                 sec_rows.append(("", cb))
@@ -8924,12 +9519,37 @@ class SettingsPage(Page):
         show_off = QCheckBox("Show disabled subjects everywhere")
         show_off.setChecked(s.get_bool("show_inactive"))
         show_off.toggled.connect(lambda v: (s.set("show_inactive", "1" if v else "0"), self.ctx.core.bus.notify("settings")))
+        wa_num, wa_cc, wa_note = QLineEdit(s.get("whatsapp_number")), QLineEdit(s.get("whatsapp_cc")), make_label("", "Muted", True)
+        wa_num.setPlaceholderText("+91 98765 43210")
+        wa_cc.setPlaceholderText("91")
+        wa_cc.setMaximumWidth(S(90))
+
+        def wa_update() -> None:
+            n = normalize_whatsapp_number(wa_num.text(), wa_cc.text())
+            wa_note.setText(f"WhatsApp will use +{n}" if n else "Type your number with the country code to enable “Message myself”.")
+
+        def wa_save() -> None:
+            s.set_many({"whatsapp_number": wa_num.text().strip(), "whatsapp_cc": re.sub(r"\D", "", wa_cc.text())})
+            wa_update()
+
+        def wa_test() -> None:
+            wa_save()
+            n = normalize_whatsapp_number(wa_num.text(), wa_cc.text())
+            if n:
+                QDesktopServices.openUrl(QUrl(whatsapp_link(n, f"Test message from {APP_NAME}")))
+            else:
+                tell(self, "Number needed", "Type your WhatsApp number first.")
+        wa_num.editingFinished.connect(wa_save)
+        wa_cc.editingFinished.connect(wa_save)
+        wa_update()
         self.grids["General"].set_cards([
             self._group("Student", [("", self.profile_label), ("", make_button("Edit student profile…", self.edit_profile, "Primary")), ("", make_button("Academic structure setup…", lambda: c.go("structure")))]),
             self._group("Navigation & dates", nav_rows),
             self._group("Dashboard layout", [("", make_label("Drag to reorder · untick to hide", "Muted")), ("", self.panel_list)]),
             self._group("Sections shown in the sidebar", [("", make_label("Untick a section you don't use (for example Attendance). Nothing is deleted.", "Muted", True))] + sec_rows),
             self._group("Subjects & lessons", [("", use_lessons), ("", show_off), ("", make_label("Switch a subject off in its form (Active). Switch a unit's lessons off in the unit's form.", "Muted", True))]),
+            self._group("WhatsApp sharing", [("My WhatsApp number", wa_num), ("Default country code", wa_cc), ("", wa_note), ("", make_button("Test: open a chat with myself", wa_test)),
+                                             ("", make_label("Reports are shared without any WhatsApp account link: the PDF path is copied, WhatsApp opens, and you attach the file yourself.", "Muted", True))]),
             self._group("Academic rules", [("", make_button("Grading, credits & SGPA/CGPA rules…", self.grading, "Primary"))]),
             self._group("Help & about", [("", make_label(f"{APP_NAME} {APP_VERSION_FULL}\nOffline · your data stays on this computer.", "Muted", True)), ("", make_button("Shortcuts & tips (F1)", lambda: HelpDialog(self).exec()))])])
         # appearance
@@ -8967,6 +9587,11 @@ class SettingsPage(Page):
                 out.append((label, btn))
             return out
         t_defaults = {"header_bg": th.t["t_header_bg"], "header_fg": th.t["t_header_fg"], "alt_row": th.t["t_alt"], "selected": th.t["t_sel"], "grid": th.t["t_grid"], "highlight": th.t["t_hover"]}
+        logo_btns = QWidget()
+        lb = QGridLayout(logo_btns)
+        for i, (text, fn) in enumerate((("App logo (sidebar & splash)…", self.choose_app_logo), ("Window icon…", self.choose_icon), ("College / report logo…", self.choose_report_logo))):
+            lb.addWidget(make_button(text, fn), i // 2, i % 2)
+        self.logo_note = make_label("", "Muted", True)
         look_btns = QWidget()
         lg = QGridLayout(look_btns)
         for i, (name, preset) in enumerate(THEME_PRESETS.items()):
@@ -8986,6 +9611,8 @@ class SettingsPage(Page):
             self._group("Table colours", color_rows(tcol, TABLE_COLOR_KEYS, "table_colors", t_defaults) + [("", reset)]),
             self._group("Status colours", color_rows(scol, STATUS_COLOR_KEYS, "status_colors", {k: th.t[k] for k in STATUS_COLOR_KEYS})),
             self._group("Quick looks", [("", look_btns), ("", make_label("One click sets theme, accent and corners. Fine-tune above afterwards.", "Muted", True))]),
+            self._group("Logos & images", [("", logo_btns), ("", self.logo_note),
+                                          ("", make_label("Every picture you choose is copied into the data folder, so it keeps working even if the original is moved or deleted.", "Muted", True))]),
             self._group("Motion & extras", [("Animations", self._combo([("Follow system", "System"), ("On", "On"), ("Reduced (quicker)", "Reduced"), ("Off", "Off")], "animations", s.get("animations") or "System", lambda: set_motion(s.get("animations")))),
                                             ("", show_hero), ("", show_quick), ("", show_splash)])])
         # study & goals
@@ -9051,6 +9678,31 @@ class SettingsPage(Page):
         n = sum(1 for r in todo if self.ctx.guard(self, lambda i=r["id"]: self.ctx.repo.copy_into_app(i)) is not None)
         tell(self, "Documents", f"{n} linked file(s) copied into the app's Documents folder." if n else "No linked files need copying.")
 
+    def _pick_image(self, title: str, patterns: str = "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)") -> str:
+        return QFileDialog.getOpenFileName(self, title, str(Path.home()), patterns)[0]
+
+    def choose_app_logo(self) -> None:
+        p = self._pick_image("Choose the app logo")
+        if p and self.ctx.guard(self, lambda: import_app_logo(self.ctx.core, p)) is not None:
+            self.ctx.win._refresh_logo()
+            self.refresh()
+            self.ctx.toast("App logo updated and copied into the data folder.")
+
+    def choose_icon(self) -> None:
+        p = self._pick_image("Choose the window icon", "Icons and images (*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp)")
+        if p and self.ctx.guard(self, lambda: import_app_icon(self.ctx.core, p)) is not None:
+            self.ctx.win._refresh_logo()
+            self.refresh()
+            self.ctx.toast("Window icon updated and copied into the data folder.")
+
+    def choose_report_logo(self) -> None:
+        p = self._pick_image("Choose the college / report logo")
+        stored = self.ctx.guard(self, lambda: self.ctx.repo.import_asset(p, "logo", "college_logo")) if p else None
+        if stored:
+            self.ctx.settings.set("report_logo", stored)
+            self.refresh()
+            self.ctx.toast("Report logo saved in the data folder; new reports use it automatically.")
+
     def _save_panels(self) -> None:
         order = []
         for i in range(self.panel_list.count()):
@@ -9069,6 +9721,10 @@ class SettingsPage(Page):
         w, h, dpr, _ppi = self.ctx.win.screen_info()
         self.scale_note.setText(f"This screen: {int(w)}×{int(h)} (logical), display scaling ×{dpr:g} → using {round(self.ctx.win.resolve_scale() * 100)}%.  Ctrl + / − / 0 also change it.")
         self.scale_box.setCurrentIndex(max(0, self.scale_box.findData(str(self.ctx.settings.get("ui_scale") or "auto"))))
+        assets = self.ctx.core.dir / "assets"
+        have = [n for n in (APP_LOGO_PNG, APP_ICON_ICO) if (assets / n).is_file()]
+        rl = self.ctx.settings.get("report_logo")
+        self.logo_note.setText(f"In {assets}:  {', '.join(have) or 'no app logo or icon yet'}" + (f"  ·  report logo: {Path(rl).name}" if rl else ""))
         self.folder_label.setText(f"{self.ctx.core.dir}\nDocuments: {self.ctx.core.files_root}")
         self.lock_label.setText("PIN lock is ON." if AppLock(self.ctx.settings).enabled else "No PIN set — anyone who opens the app can see your records.")
 
@@ -9286,8 +9942,8 @@ class Splash(QSplashScreen):
         while (time.monotonic() - started) * 1000 < min_ms:
             app.processEvents()
             time.sleep(0.01)
-        if MOTION["scale"] <= 0:
-            return self.close()
+        if MOTION["scale"] <= 0 or QGuiApplication.platformName() not in ("windows", "cocoa", "xcb"):
+            return self.close()                     # other display systems cannot fade a whole window: just close
         try:
             anim = QPropertyAnimation(self, b"windowOpacity", self)
             anim.setDuration(int(260 * MOTION["scale"]))
@@ -9412,6 +10068,7 @@ class MainWindow(QMainWindow):
         self._locked = False
         self._ready = False
         self.badges: dict = {}
+        self._recent: list[str] = []
         self._badge_state: dict = {}
         self.ctx = UiContext(core, self)
         self.theme = Theme.from_settings(core.settings, system_is_dark())
@@ -9471,6 +10128,7 @@ class MainWindow(QMainWindow):
                 logo.setObjectName("LogoImage")
                 logo.setPixmap(hidpi_pixmap(pm, S(40)))
         logo.setAlignment(A_C)
+        self.logo_label = logo
         head.addWidget(logo)
         self.brand = QWidget()
         bl = QVBoxLayout(self.brand)
@@ -9487,7 +10145,7 @@ class MainWindow(QMainWindow):
                 cap = make_label(group, "NavCaption")
                 self.captions.append(cap)
                 lay.addWidget(cap)
-            b = QPushButton(f"{glyph}   {label}")
+            b = QPushButton(mn(f"{glyph}   {label}"))
             b.setObjectName("NavButton")
             b.setToolTip(label)
             b.setProperty("glyph", glyph)
@@ -9600,6 +10258,11 @@ class MainWindow(QMainWindow):
             LOG.exception("Page %s failed to open", key)
             return tell(self, "Could not open this page", f"{exc}\n\nDetails were written to the log file.", True)
         self.current = key
+        self._recent = [k for k in self._recent if k != key] + [key]
+        for old in self._recent[:-3]:           # memory: pages not used lately give their loaded rows back
+            if old in self.pages:
+                self.pages[old].release()
+        self._recent = self._recent[-3:]
         page.dirty = False                      # we refresh explicitly below (showEvent must not repeat it)
         self.stack.setCurrentWidget(page)
         page.animate_next = self._ready
@@ -9810,7 +10473,7 @@ class MainWindow(QMainWindow):
 
     def _render_profile(self, compact: bool) -> None:
         g, label = self.profile_btn.property("glyph") or "?", self.profile_btn.property("label") or "Set up your profile"
-        self.profile_btn.setText(g if compact else f"{g}   {label}")
+        self.profile_btn.setText(mn(g if compact else f"{g}   {label}"))
 
     def _refresh_profile(self) -> None:
         name = str(self.core.repo.profile().get("student_name") or "").strip()
@@ -9822,6 +10485,22 @@ class MainWindow(QMainWindow):
         if ProfileDialog(self.ctx, self).exec():
             self.core.bus.notify("student_profile")
             self._refresh_profile()
+
+    def _refresh_logo(self) -> None:
+        """Show the current logo and window icon (after they were changed in Settings)."""
+        png = find_asset(APP_LOGO_PNG, self.core.dir)
+        pm = QPixmap(str(png)) if png else None
+        if pm is not None and not pm.isNull():
+            self.logo_label.setObjectName("LogoImage")
+            self.logo_label.setText("")
+            self.logo_label.setPixmap(hidpi_pixmap(pm, S(40)))
+            self.logo_label.style().unpolish(self.logo_label)
+            self.logo_label.style().polish(self.logo_label)
+        icon = find_asset(APP_ICON_ICO, self.core.dir)
+        if icon:
+            ic = QIcon(str(icon))
+            QApplication.setWindowIcon(ic)
+            self.setWindowIcon(ic)
 
     def hidden_pages(self) -> set:
         h = self.core.settings.get_json("hidden_pages", [])
@@ -9917,7 +10596,7 @@ class MainWindow(QMainWindow):
         self.ver.setVisible(not compact)
         self._sync_captions(compact)
         for b in self.nav.values():
-            b.setText(b.property("glyph") if compact else f"{b.property('glyph')}   {b.property('label')}")
+            b.setText(mn(b.property("glyph") if compact else f"{b.property('glyph')}   {b.property('label')}"))
         self.toggle.setText("▶" if compact else "◀  Collapse")
         self._render_badges()
         self._render_profile(compact)
@@ -11041,6 +11720,255 @@ class StudySpaceTests(unittest.TestCase):
         self.ok("'follow system' animations are on wherever the system does not ask for less", (set_motion("System"), MOTION["scale"])[1] in (0.0, 1.0) and (set_motion("junk"), MOTION["scale"])[1] == 1.0)
         set_motion("On")
         self.ok("semantic versions parse and reject junk", semver_tuple("1.1.0") == (1, 1, 0) and semver_tuple("1.0.0.0") is None and semver_tuple("v1") is None and semver_tuple(APP_VERSION) >= (1, 1, 0))
+
+    def test_22_multi_units_assets_memory(self) -> None:
+        self.ok("unit labels collapse ranges", [units_label(n) for n in ([], [1], [1, 2], [1, 2, 3], [1, 3], [1, 2, 4, 5], [1, 2, 3, 5], [3, 4, 5, 6])]
+                == ["", "Unit 1", "Units 1–2", "Units 1–3", "Units 1, 3", "Units 1–2, 4–5", "Units 1–3, 5", "Units 3–6"])
+        core = AppCore(data_dir=self.tmp / "mu")
+        R, A, db = core.repo, core.analytics, core.db
+        info = R.create_structure("P", years=1, per_year=2, start_year=2025)
+        s1 = info["semester_ids"][0]
+        phys = R.insert("subjects", {"semester_id": s1, "name": "Physics", "credits": 4})
+        chem = R.insert("subjects", {"semester_id": s1, "name": "Chemistry", "credits": 3})
+        u = [R.insert("units", {"subject_id": phys, "unit_no": n, "title": t}) for n, t in enumerate(("Mechanics", "Optics", "Heat", "Waves"), 1)]
+        cu = R.insert("units", {"subject_id": chem, "unit_no": 1, "title": "Atoms"})
+        e1 = R.insert("exams", {"subject_id": phys, "title": "Seasonal 1", "units": [u[0], u[1]], "max_marks": 20})
+        e2 = R.insert("exams", {"subject_id": phys, "title": "Seasonal 2", "units": [u[2], u[3], u[1]], "max_marks": 30})
+        rows = {r["id"]: r for r in R.rows("exams")}
+        self.ok("an exam can cover several units (Seasonal 1 = Units 1–2, Seasonal 2 = Units 2–4)", (rows[e1]["unit_ids"], rows[e1]["units_text"], rows[e2]["units_text"]) == ([u[0], u[1]], "Units 1–2", "Units 2–4"), rows[e1])
+        R.update("exams", e1, {"units": [u[3]]})
+        R.update("exams", e2, {"title": "Seasonal 2 (renamed)"})
+        rows = {r["id"]: r for r in R.rows("exams")}
+        self.ok("changing units replaces them; editing something else leaves them alone", rows[e1]["units_text"] == "Unit 4" and rows[e2]["units_text"] == "Units 2–4")
+        R.update("exams", e1, {"units": []})
+        self.ok("an empty selection clears the units", {r["id"]: r for r in R.rows("exams")}[e1]["unit_ids"] == [])
+        self.ok("units of another subject are refused, and so are units that do not exist", self.raises(lambda: R.insert("exams", {"subject_id": phys, "title": "x", "units": [cu]}), ValidationError)
+                and self.raises(lambda: R.insert("exams", {"subject_id": phys, "title": "x", "units": [99999]}), ValidationError))
+        a1 = R.insert("assignments", {"subject_id": phys, "title": "A", "unit_id": u[0]})
+        self.ok("the old single unit_id still works and shows as one unit", R.rows("assignments")[0]["unit_ids"] == [u[0]] and R.get("assignments", a1)["unit_id"] == u[0])
+        R.update("assignments", a1, {"units": [u[1], u[2]]})
+        self.ok("the classic unit column keeps the first unit of the selection", R.get("assignments", a1)["unit_id"] == u[1] and R.rows("assignments")[0]["units_text"] == "Units 2–3")
+        R.delete("exams", [e2])
+        self.ok("deleting a record removes its unit links", db.scalar("SELECT COUNT(*) FROM record_units WHERE entity_type='exams' AND record_id=?", (e2,)) == 0)
+        R.update("exams", e1, {"units": [u[0], u[1]]})
+        db.run("DELETE FROM units WHERE id=?", (u[1],))
+        self.ok("deleting a unit removes it from every record that covered it", {r["id"]: r for r in R.rows("exams")}[e1]["unit_ids"] == [u[0]])
+        db.run("INSERT INTO assignments(subject_id,title,unit_id) VALUES(?,?,?)", (phys, "Old row", u[0]))
+        _m7_record_units(db)
+        _m7_record_units(db)
+        self.ok("the upgrade keeps links that existed before (and running it twice changes nothing)", db.scalar("SELECT COUNT(*) FROM record_units WHERE entity_type='assignments' AND unit_id=?", (u[0],)) == 1)
+        pdf = self.tmp / "Units 1 and 3 combined.pdf"
+        pdf.write_bytes(b"%PDF-1.4 combined")
+        d1 = R.insert("attachments", {"file_path": str(pdf), "subject_id": phys, "units": [u[0], u[2]]})
+        row = next(r for r in R.rows("attachments") if r["id"] == d1)
+        self.ok("one document can belong to several units and is filed under 'Units 1, 3'", row["unit_ids"] == [u[0], u[2]] and row["file_path"] == "Semester 1/Physics/Units 1, 3/Units 1 and 3 combined.pdf" and (core.files_root / row["file_path"]).exists(), row["file_path"])
+        pdf2 = self.tmp / "unit1.pdf"
+        pdf2.write_bytes(b"%PDF-1.4 one")
+        d2 = R.insert("attachments", {"file_path": str(pdf2), "subject_id": phys, "units": [u[0]]})
+        self.ok("a document for a single unit keeps the 'Unit n - Title' folder", R.get("attachments", d2)["file_path"] == "Semester 1/Physics/Unit 1 - Mechanics/unit1.pdf")
+        att = R.add_attachment("exams", e1, pdf)
+        self.ok("a file attached to a multi-unit record inherits its units", R.unit_ids_for("attachments", att) in ([u[0]], [u[0], u[1]]))
+        img = self.tmp / "my logo.png"
+        img.write_bytes(b"\x89PNG-one")
+        rel = R.import_asset(img, "logo", "college_logo")
+        self.ok("a logo is copied to assets/logos and referenced relative to the data folder", rel == "assets/logos/college_logo.png" and (core.dir / rel).read_bytes() == img.read_bytes() and not Path(rel).is_absolute())
+        img.write_bytes(b"\x89PNG-two")
+        R.import_asset(img, "logo", "college_logo")
+        self.ok("choosing a new logo replaces that slot; an unnamed import never overwrites", (core.dir / rel).read_bytes() == b"\x89PNG-two" and R.import_asset(img, "logo") != R.import_asset(img, "logo"))
+        self.ok("only real image files are accepted", self.raises(lambda: R.import_asset(self.tmp / "nope.png"), ValidationError) and self.raises(lambda: R.import_asset(pdf), ValidationError))
+        self.ok("an image already in the data folder is not copied again", R.import_asset(core.dir / rel, "logo", "other") == rel)
+        import base64
+        tiny = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+        photo = self.tmp / "me.png"
+        photo.write_bytes(tiny)
+        R.save_profile({"student_name": "Asha", "photo_path": str(photo)})
+        photo.unlink()
+        self.ok("the student photo is stored in the data folder and survives the original being deleted", R.profile()["photo_path"] == "assets/photos/student_photo.png" and R.resolve_asset(R.profile()["photo_path"]).read_bytes() == tiny)
+        good = self.tmp / "college.png"
+        good.write_bytes(tiny)
+        core.settings.set("report_logo", R.import_asset(good, "logo", "report_logo"))
+        rs = RowSet(ENTITIES["exams"].columns, R.rows("exams"))
+        none_yet = all("_s" not in r for r in rs.all)
+        rs.search_text = "seasonal"
+        rs.view()
+        indexed = all("_s" in r for r in rs.all)
+        rs.search_text = ""
+        rs.view()
+        self.ok("the text-search index is built only while searching and released afterwards", none_yet and indexed and all("_s" not in r for r in rs.all))
+        for n in range(300):
+            A.syllabus_by_subject([n + 1000])
+        self.ok("the analytics cache never grows past its limit", len(A._memo_cache) <= 256)
+        if HAS_REPORTLAB:
+            res = generate_report(core, ReportConfig(kind="profile", cover_page=True), self.tmp / "mu" / "p.pdf")
+            self.ok("reports use the photo and logo copies from the data folder (no warnings)", res["pages"] >= 1 and not res["warnings"], res["warnings"])
+        core.close()
+
+    def test_23_gui_units_preview_logos_memory(self) -> None:
+        if not HAS_QT:
+            self.skipTest("PySide6 is not installed — GUI checks skipped")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        core = AppCore(data_dir=self.tmp / "gui2")
+        R = core.repo
+        info = R.create_structure("B.Tech", years=1, per_year=2, start_year=2025)
+        sem = info["semester_ids"][0]
+        sub = R.insert("subjects", {"semester_id": sem, "name": "Physics", "credits": 4})
+        other = R.insert("subjects", {"semester_id": sem, "name": "Chemistry", "credits": 3})
+        units = [R.insert("units", {"subject_id": sub, "unit_no": n, "title": f"T{n}"}) for n in (1, 2, 3)]
+        R.insert("units", {"subject_id": other, "unit_no": 1, "title": "Atoms"})
+        win = MainWindow(core)
+        win.show()
+        dlg = RecordDialog(win.ctx, "exams", None, {}, win)
+        picker = dlg.widgets["units"]
+        self.ok("the exam form has a unit picker that offers the units of the subject it opens with (none ticked)", isinstance(picker, UnitPicker)
+                and picker.list.count() == len(R.units_of(dlg.widgets["subject_id"].currentData())) and picker.value() == [])
+        dlg.widgets["subject_id"].setCurrentIndex(dlg.widgets["subject_id"].findData(sub))
+        self.ok("choosing a subject lists its units", picker.list.count() == 3)
+        picker.list.item(0).setCheckState(Qt.CheckState.Checked)
+        picker.list.item(2).setCheckState(Qt.CheckState.Checked)
+        dlg.widgets["title"].setText("Seasonal 1")
+        dlg._save(False)
+        saved = next((r for r in R.rows("exams") if r["id"] == dlg.saved_id), {})
+        self.ok("ticking two units and saving stores both", saved.get("unit_ids") == [units[0], units[2]] and saved.get("units_text") == "Units 1, 3", saved)
+        again = RecordDialog(win.ctx, "exams", saved, {}, win)
+        self.ok("editing the exam shows the same units ticked", again.widgets["units"].value() == [units[0], units[2]])
+        again.widgets["subject_id"].setCurrentIndex(again.widgets["subject_id"].findData(other))
+        self.ok("switching to another subject drops units that do not belong to it", again.widgets["units"].value() == [] and again.widgets["units"].list.count() == 1)
+        picker._set_all(True)
+        self.ok("'All' ticks every unit", picker.value() == units)
+        picker._set_all(False)
+        self.ok("'None' clears the ticks", picker.value() == [])
+        page = EntityPage(win.ctx, "exams")
+        page.refresh()
+        keys = [c.key for c in page.model.cols]
+        col = keys.index("units_text")
+        row = next(i for i, r in enumerate(page.model.rows) if not r.get("_hdr"))
+        self.ok("the exams table shows the units covered", page.model.data(page.model.index(row, col), Qt.ItemDataRole.DisplayRole) == "Units 1, 3")
+        files = self.tmp / "gui2_files"
+        files.mkdir()
+        png = files / "p.png"
+        im = QImage(240, 160, QImage.Format.Format_RGB32)
+        im.fill(0xFF22AA66)
+        im.save(str(png))
+        txt = files / "n.txt"
+        txt.write_text("hello preview\nline two", encoding="utf-8")
+        weird = files / "x.docx"
+        weird.write_bytes(b"PK")
+        kinds = {p.name: type(PreviewDialog(p, "", win).view).__name__ for p in (png, txt, weird)}
+        self.ok("previews pick the right viewer: image, text, and a polite message for other types", kinds == {"p.png": "QScrollArea", "n.txt": "QPlainTextEdit", "x.docx": "QLabel"}, kinds)
+        if HAS_REPORTLAB:
+            res = generate_report(core, ReportConfig(kind="profile"), files / "r.pdf")
+            pv = PreviewDialog(res["path"], "", win)
+            pv.show()
+            app.processEvents()
+            self.ok("a PDF opens in the built-in viewer (or says it cannot)", type(pv.view).__name__ in ("QPdfView", "QLabel") and not pv.grab().isNull(), type(pv.view).__name__)
+        seen = []
+        saved_open = webbrowser.open
+        webbrowser.open = lambda url, *a, **k: seen.append(url) or True
+        try:
+            ok = open_in_browser(txt)
+        finally:
+            webbrowser.open = saved_open
+        self.ok("'Open in browser' hands the file to the web browser as a file:// link", ok and seen and seen[0].startswith("file:") and seen[0].endswith("n.txt"), seen)
+        docs = make_resources_page(win.ctx)
+        self.ok("double-clicking a document previews it", docs.tabs.widget(1).activate is not None)
+        logo = files / "big.png"
+        big = QImage(1400, 900, QImage.Format.Format_RGB32)
+        big.fill(0xFF883322)
+        big.save(str(logo))
+        dest = import_app_logo(core, logo)
+        small = QImage(str(dest))
+        icon = import_app_icon(core, logo)
+        win._refresh_logo()
+        self.ok("the app logo is shrunk to 512 px and the icon is made, both inside the data folder", max(small.width(), small.height()) <= 512 and icon.parent == dest.parent == core.dir / "assets" and icon.stat().st_size > 0)
+        self.ok("the sidebar shows the new logo immediately", win.logo_label.objectName() == "LogoImage" and not win.logo_label.pixmap().isNull())
+        self.ok("a non-image is refused as a logo", self.raises(lambda: import_app_logo(core, txt), ValidationError))
+        for key in ("subjects", "assignments", "exams", "attendance", "analytics", "settings"):
+            win.navigate(key)
+            app.processEvents()
+        first = win.page("subjects")
+        released = all(w.rs is None for w in (first.tabs.widget(i) for i in range(first.tabs.count())) if isinstance(w, EntityPage))
+        win.navigate("subjects")
+        app.processEvents()
+        cur = first.tabs.currentWidget()
+        self.ok("pages not visited lately release their rows, and show them again when opened", released and cur.rs is not None and len([r for r in cur.model.rows if not r.get("_hdr")]) == 2)
+        win.close()
+        core.close()
+
+    def test_24_whatsapp_and_labels(self) -> None:
+        N = normalize_whatsapp_number
+        self.ok("phone numbers become wa.me digits (country code kept, trunk 0 dropped, junk refused)",
+                [N("+91 98765-43210"), N("98765 43210", "91"), N("09876543210", "+91"), N("919876543210", "91"), N("0044 7911 123456"), N("+1 (415) 555-2671"), N("12345"), N(""), N("abc"), N("1" * 16)]
+                == ["919876543210", "919876543210", "919876543210", "919876543210", "447911123456", "14155552671", None, None, None, None])
+        self.ok("wa.me links: your own number, or none so WhatsApp lets you choose a contact; text is URL-encoded",
+                whatsapp_link("919876543210") == "https://wa.me/919876543210" and whatsapp_link(None) == "https://wa.me/" and whatsapp_link("9198", "Hi & 100%") == "https://wa.me/9198?text=Hi%20%26%20100%25"
+                and whatsapp_link(None, "a b") == "https://wa.me/?text=a%20b")
+        msg = whatsapp_message("Complete academic report")
+        self.ok("the pre-filled message names the report and the app and stays short", "Complete academic report" in msg and APP_NAME in msg and len(msg) < 200 and whatsapp_message("x" * 500).count("x") == 120)
+        self.ok("ampersands are escaped once, and only once", mn("Notes & files") == "Notes && files" and mn("Save && add") == "Save && add" and mn("A&B & C") == "A&&B && C" and mn(mn("Notes & files")) == "Notes && files")
+        self.ok("the exams PDF table has a units-covered column", any(c[0] == "units" for c in SECTION_COLUMNS["exams"]))
+        if not HAS_QT:
+            return
+        from PySide6.QtWidgets import QAbstractButton, QTabBar
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        core = AppCore(data_dir=self.tmp / "gui3")
+        R = core.repo
+        info = R.create_structure("B.Tech", years=1, per_year=2, start_year=2025)
+        sub = R.insert("subjects", {"semester_id": info["semester_ids"][0], "name": "Physics", "credits": 4})
+        R.insert("units", {"subject_id": sub, "unit_no": 1, "title": "T1"})
+        win = MainWindow(core)
+        win.show()
+        for key in FACTORIES:
+            win.navigate(key)
+            app.processEvents()
+        bad = [("button", w.text()) for w in win.findChildren(QAbstractButton) if not QKeySequence.mnemonic(w.text()).isEmpty()]
+        bad += [("group", w.title()) for w in win.findChildren(QGroupBox) if not QKeySequence.mnemonic(w.title()).isEmpty()]
+        bad += [("tab", tb.tabText(i)) for tb in win.findChildren(QTabBar) for i in range(tb.count()) if not QKeySequence.mnemonic(tb.tabText(i)).isEmpty()]
+        self.ok("no label turns '&' into a hidden shortcut (the old 'Subjects _syllabus' problem)", not bad, bad[:6])
+        win.resize(1500, 900)
+        app.processEvents()
+        self.ok("the sidebar shows 'Subjects & syllabus' intact", win.nav["subjects"].property("label") == "Subjects & syllabus" and "Subjects & syllabus" in win.nav["subjects"].text().replace("&&", "&"), win.nav["subjects"].text())
+        keys = [c.key for c in EntityPage(win.ctx, "exams").model.cols]
+        self.ok("the exams table shows 'Units covered' right after Subject", keys.index("units_text") == keys.index("subject") + 1)
+        files = self.tmp / "gui3_files"
+        files.mkdir()
+        pdf = files / "report.pdf"
+        pdf.write_bytes(b"%PDF-1.4 x" + b"0" * 2048)
+        dlg = WhatsAppShareDialog(win.ctx, pdf, "My report", win)
+        self.ok("opening the share window copies the PDF path to the clipboard", QApplication.clipboard().text() == str(pdf))
+        opened = []
+        saved_open = QDesktopServices.openUrl
+        QDesktopServices.openUrl = lambda url: opened.append(url.toString()) or True
+        try:
+            QApplication.clipboard().setText("something else")
+            dlg.number.setText("+91 98765 43210")
+            dlg.open_chat(True)
+            self.ok("'Message myself' opens https://wa.me/<number>?text=… , re-copies the path and remembers the number",
+                    bool(opened) and opened[-1].startswith("https://wa.me/919876543210?text=") and QApplication.clipboard().text() == str(pdf) and core.settings.get("whatsapp_number") == "+91 98765 43210", opened)
+            dlg.open_chat(False)
+            self.ok("'Choose a contact' opens wa.me without a number", opened[-1].startswith("https://wa.me/?text="))
+            told, saved_tell = [], globals()["tell"]
+            globals()["tell"] = lambda *a, **k: told.append(a[1])
+            try:
+                dlg.number.setText("")
+                before = len(opened)
+                dlg.open_chat(True)
+            finally:
+                globals()["tell"] = saved_tell
+            self.ok("without a number, 'Message myself' asks for it instead of opening anything", len(opened) == before and bool(told))
+        finally:
+            QDesktopServices.openUrl = saved_open
+        dlg.copy_file()
+        md = QApplication.clipboard().mimeData()
+        self.ok("'Copy the file itself' puts the PDF on the clipboard as a file (and its path as text)", md.hasUrls() and md.urls()[0].toLocalFile() == str(pdf) and md.text() == str(pdf))
+        release_clipboard()
+        self.ok("the file is taken off the clipboard again when the program ends (avoids a Qt shutdown crash)", (QApplication.clipboard().mimeData() is None or not QApplication.clipboard().mimeData().hasUrls()) and not _OWN_CLIP["set"])
+        self.ok("the Reports page has a Share on WhatsApp button next to Generate PDF", win.page("reports").btn_share.text().startswith("Share on WhatsApp"))
+        docs = make_resources_page(win.ctx).tabs.widget(1)
+        self.ok("the Documents tab can share a file on WhatsApp too", any(label.startswith("Share on WhatsApp") for label, _fn in docs.extra))
+        win.close()
+        core.close()
 
     # ---- 7 GUI (needs PySide6) -----------------------------------------------------------------------------------------
     def test_10_gui_smoke(self) -> None:
